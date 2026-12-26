@@ -1,0 +1,128 @@
+/* ==========================================================================
+   Phones, sideways phones and tablets. Loaded last, after styles.css,
+   soft_skills.css and interactions.css, and checked by qa/responsive-audit.js.
+   ========================================================================== */
+
+/* Small labels stay readable on every screen. */
+.brand-words .sub { font-size: .69rem; letter-spacing: .07em; }
+.icon-btn .count, .ring span { font-size: .69rem; }
+
+/* Long words break inside narrow cards instead of being cut off. */
+.ac-rail-label { hyphens: auto; overflow-wrap: anywhere; }
+.kpi .k, .mi-cat-card .mi-cat-head strong { overflow-wrap: anywhere; }
+
+/* Notched phones held sideways: keep clear of the notch. */
+.shell, .auth { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+
+/* 1 ------------------------------------------------ Bottom bar on phones */
+.tabbar { display: none; }
+
+@media (max-width: 720px) {
+  .tabbar {
+    position: fixed; inset: auto 0 0; z-index: 890;
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    padding: 5px max(6px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+    background: var(--glass-deep); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+    border-top: 1px solid var(--line);
+    box-shadow: 0 -6px 22px rgba(8, 40, 90, .08);
+  }
+  .tabbar > * {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    min-width: 0; min-height: 50px; padding: 4px 2px;
+    border: 0; border-radius: var(--r); background: none; color: var(--muted);
+    font: 600 .72rem/1.2 var(--sans); text-decoration: none; cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .tabbar .i { width: 22px; height: 22px; margin: 0; }
+  .tabbar span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tabbar > .active { color: var(--link); background: var(--tint); }
+  .tabbar > :active { background: var(--tint-2); }
+  .tabbar > :focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+
+  /* The bar has the menu button, so the page title gets its place at the top. */
+  .main:has(> .tabbar) .hamburger { display: none; }
+  .main:has(> .tabbar) .topbar { padding-left: 16px; }
+
+  /* Everything that sits at the bottom moves up above the bar. */
+  .main:has(> .tabbar) > .page { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
+  .main:has(> .tabbar) :is(.ac-lesson-foot, .ac-sticky-save) { bottom: calc(70px + env(safe-area-inset-bottom)); }
+  body:has(.tabbar) .cb-root:not(:has(.cb-panel)) { bottom: calc(74px + env(safe-area-inset-bottom)); }
+  body:has(.tabbar) .tucked .cb-fab:not(:focus-visible) { transform: translateY(250px); }
+  /* On a lesson, "Next" has its own strip there: the button stands above it. */
+  body:has(.tabbar):has(.ac-lesson-foot, .ac-sticky-save) .cb-root:not(:has(.cb-panel)) { bottom: calc(146px + env(safe-area-inset-bottom)); }
+  .main:has(> .tabbar) :is(.ac-lesson-foot, .ac-sticky-save) { background: var(--surface); }
+  body:has(.tabbar) .toasts { bottom: calc(76px + env(safe-area-inset-bottom)); }
+
+  /* The keyboard needs the room while someone types. */
+  body:has(.page :is(textarea, input:not([type=checkbox], [type=radio], [type=file], [type=range], [type=button], [type=submit])):focus) .tabbar { display: none; }
+}
+
+/* 2 ------------------------------------------------ Filters on phones: two abreast */
+@media (max-width: 720px) {
+  .filters > select, .filters > .field { flex: 1 1 calc(50% - 5px); }
+  .filters-many, .filter-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filters-many > input[type="search"], .filters-many > .check { grid-column: 1 / -1; }
+  .filters > select, .filter-bar > select { padding-left: 11px; padding-right: 28px; background-position-x: right 7px; }
+}
+@media (max-width: 339px) {
+  .filters > select, .filters > .field { flex-basis: 100%; }
+  .filters-many, .filter-bar { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 3 ------------------------------------------------ Tablets and sideways phones */
+@media (max-width: 1100px) {
+  /* The page title matters more than the section it belongs to. */
+  .crumbs .root, .crumbs .sep { display: none; }
+  .company-line { white-space: normal; overflow-wrap: anywhere; }
+  .agenda-row .agenda-item { grid-template-columns: 46px minmax(0, 1fr); }
+  .agenda-row .agenda-item > :nth-child(2) { display: none; }
+  .agenda-row .agenda-item > .badge { grid-column: 2; justify-self: start; }
+  .agenda-main span { white-space: normal; }
+  a.ellipsis, .ac-earned-name { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (max-width: 900px) {
+  .topbar-name { display: none; }
+  .topbar-user { border: 0; padding-left: 0; }
+}
+/* A phone on its side is wide but very short. */
+@media (max-width: 960px) and (max-height: 500px) {
+  :root { --topbar: 50px; }
+  .page { padding-top: 14px; }
+  .filter-bar, .ac-runner-head, .ac-lesson-foot, .ac-sticky-save, .ss-reply { position: static; }
+  .modal-back { padding: 0; place-items: end center; }
+  .modal { max-height: 100vh; max-height: 100dvh; }
+  .modal-head { padding-block: 10px; }
+  .modal-foot { padding-block: 9px; }
+  .menu-slim .sidebar:not(.open) .nav a { min-height: 40px; padding-block: 6px; }
+}
+
+/* 4 ------------------------------------------------ Fingers and iPhones */
+@media (max-width: 860px), (pointer: coarse) {
+  /* Below 16px, an iPhone zooms the page when a field is touched. */
+  textarea:not(.ce-textarea), .ce-toolbar select, .cb-header .cb-lang-select { font-size: 16px !important; }
+  .ce-toolbar select { min-height: 40px; }
+}
+@media (max-width: 1100px) {
+  /* Tabs that do not fit scroll sideways instead of shrinking to a few letters. */
+  .tabs { overflow-x: auto; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tabs button { flex: 1 0 auto; min-height: 38px; }
+}
+@media (max-width: 1100px), (pointer: coarse) {
+  .ce-toolbar .btn-sm, .page .btn-sm.btn-ghost { min-height: 36px; }
+  .page .ac-lesson-crumbs a { display: inline-block; padding-block: 8px; margin-block: -8px; }
+  .ac-outline-link { min-height: 38px; }
+  .ac-outline-course, .page nav a:not(.btn, .subnav-pill, .ac-outline-link) { padding-block: 8px; }
+  /* Taller targets; padding on inline links moves nothing around them. */
+  :is(h2, h3, h4, td, p, li) > a:not(.btn, .badge, .icon-btn), a.ac-earned-all, .page a.small:not(.btn, .badge), .auth-form a:not(.btn, .theme-btn), .text-btn { padding-block: 8px; }
+  input[type=checkbox], input[type=radio], .ss-options .row input[type=radio] { width: 24px; height: 24px; }
+}
+@media (max-width: 400px) {
+  /* Long titles take a second line instead of losing half their words. */
+  .page span.grow, .page b.ellipsis { white-space: normal !important; overflow-wrap: anywhere; }
+}
+@media (max-width: 560px) {
+  .rb-template > .btn { flex: 1 1 100%; margin: 0 0 18px; }
+}
+
+@media print { .tabbar { display: none !important; } }

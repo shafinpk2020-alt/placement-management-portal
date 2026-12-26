@@ -1,0 +1,26 @@
+node_modules/
+data/*.db
+data/*.db-shm
+data/*.db-wal
+uploads/resumes/*
+!uploads/resumes/.gitkeep
+uploads/profile_photos/*
+uploads/company_images/*
+.env
+.DS_Store
+*.log
+data/.jwt-secret
+qa/.tmp/
+
+# Live data, database backups and uploaded files (personal data): never publish
+data/
+uploads/
+*.db
+*.db-shm
+*.db-wal
+.env.*
+!.env.example
+
+# Local backups and tool settings
+*.zip
+.claude/

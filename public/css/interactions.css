@@ -1,0 +1,362 @@
+/* ==========================================================================
+   MESKC Placement Portal — interaction layer
+   Hover, focus and press states for every page. Loaded after styles.css.
+
+   Purely presentational: it styles class names the views already render and
+   adds none, so no data, route, handler or layout changes. Delete the <link>
+   in index.html and the portal is exactly as it was.
+
+   House rules
+   - One timing scale: 200 ms (colour), 260 ms (shadow, wash), 340 ms (movement).
+   - Two curves: --m-ease glides out and settles with no overshoot; --m-ease-io
+     is for colour and shadow.
+   - Only things you can click lift. Panels that only show information answer
+     with a brighter edge and a deeper shadow, and stay put.
+   - Movement (lift, zoom, nudge) happens only where a real pointer hovers.
+     Touch screens get a short press state instead, so nothing stays "lifted"
+     after a tap.
+   - prefers-reduced-motion: colours and shadows still respond, nothing moves.
+
+   A Tokens        D Cards              G Tables
+   B Links, nav    E Lists and rows     H Dropdowns and disclosures
+   C Buttons       F Charts and figures I Touch, reduced motion
+   ========================================================================== */
+
+/* A ---------------------------------------------------------------- Tokens */
+@property --m-glow { syntax: '<length>'; inherits: false; initial-value: 150px; }
+
+:root {
+  --m-fast: .2s;
+  --m-base: .26s;
+  --m-slow: .34s;
+  --m-ease:    cubic-bezier(.22, 1, .36, 1);
+  --m-ease-io: cubic-bezier(.4, 0, .2, 1);
+
+  --m-lift:    -4px;      /* clickable cards */
+  --m-lift-sm: -2px;      /* figures, small controls */
+  --m-press:   .985;
+
+  /* The base file's colour transitions, brought onto the same scale. */
+  --dur: .22s;
+
+  --m-shadow-hover: 0 2px 6px rgba(11, 31, 58, .06), 0 22px 44px -12px rgba(8, 102, 255, .3);
+  --m-btn-shadow:   0 6px 16px -6px rgba(8, 72, 170, .28);
+  --m-row-hover:    color-mix(in srgb, var(--tint) 50%, var(--surface));
+  --m-cell-hover:   color-mix(in srgb, var(--tint) 40%, var(--surface));
+
+  /* Shared transition lists, so every surface moves the same way. */
+  --m-t-colour: color var(--m-fast) var(--m-ease-io), background-color var(--m-base) var(--m-ease-io), border-color var(--m-base) var(--m-ease-io);
+  --m-t-card: border-color var(--m-base) var(--m-ease-io), box-shadow var(--m-base) var(--m-ease-io), background-color var(--m-base) var(--m-ease-io), transform var(--m-slow) var(--m-ease), translate var(--m-slow) var(--m-ease), --m-glow var(--m-slow) var(--m-ease);
+}
+:root[data-theme="dark"] {
+  --m-shadow-hover: 0 4px 12px rgba(2, 8, 20, .42), 0 24px 48px -12px rgba(8, 102, 255, .38);
+  --m-btn-shadow:   0 6px 16px -6px rgba(2, 8, 20, .6);
+  --m-row-hover:    color-mix(in srgb, var(--tint) 45%, var(--surface));
+  --m-cell-hover:   color-mix(in srgb, var(--tint) 35%, var(--surface));
+}
+
+/* B ------------------------------------------------------ Links, navigation */
+
+/* Text links: the underline draws in from the left instead of snapping on.
+   Only plain inline links take part; a link that wraps a picture or a block
+   keeps its own hover. */
+:where(.page, .modal, .auth-form, .cb-panel, .ac-verify) a:not([class]):not(:has(> :not(span, b, strong, em, small, code, svg))),
+:where(.page, .modal) :is(a.name, .card-head > a, .section-head > a, .chart-tools > a, .drive-card h3 a, .ac-course-body h3 a),
+.text-btn, .cb-speak-btn {
+  text-decoration: none;
+  background-image: linear-gradient(currentColor, currentColor);
+  background-repeat: no-repeat;
+  background-origin: content-box;
+  background-position: 0 100%;
+  background-size: 0% 1.5px;
+  transition: background-size var(--m-slow) var(--m-ease), color var(--m-fast) var(--m-ease-io);
+}
+:where(.page, .modal, .auth-form, .cb-panel, .ac-verify) a:not([class]):not(:has(> :not(span, b, strong, em, small, code, svg))):is(:hover, :focus-visible),
+:where(.page, .modal) :is(a.name, .card-head > a, .section-head > a, .chart-tools > a, .drive-card h3 a, .ac-course-body h3 a):is(:hover, :focus-visible),
+.text-btn:is(:hover, :focus-visible), .cb-speak-btn:is(:hover, :focus-visible) {
+  text-decoration: none;
+  background-size: 100% 1.5px;
+}
+.ac-back { transition: color var(--m-fast) var(--m-ease-io); }
+.ac-back .i { transition: transform var(--m-slow) var(--m-ease); }
+
+/* Side menu: smoother wash, and a faint indicator previews where the active
+   bar would sit. The active bar itself slides in from motion.js as before. */
+.nav a { transition: background-color var(--m-base) var(--m-ease-io), color var(--m-fast) var(--m-ease-io), box-shadow var(--m-base) var(--m-ease-io); }
+.nav a .ico { transition: color var(--m-fast) var(--m-ease-io); }
+.nav a .pill { transition: transform var(--m-slow) var(--m-ease); }
+.nav a:not(.active)::before {
+  content: ''; position: absolute; left: -10px; top: 11px; bottom: 11px; width: 4px;
+  border-radius: 0 4px 4px 0; background: #93c5fd; pointer-events: none;
+  opacity: 0; transform: scaleY(.2);
+  transition: opacity var(--m-base) var(--m-ease-io), transform var(--m-slow) var(--m-ease);
+}
+.menu-slim .sidebar:not(.open) .nav a:not(.active)::before { left: -12px; }
+.nav a:not(.active):hover::before { opacity: .5; transform: scaleY(1); }
+.nav a.active::before { transition: top var(--m-slow) var(--m-ease), bottom var(--m-slow) var(--m-ease); }
+.nav a.active:hover::before { top: 7px; bottom: 7px; }
+.brand-logo { transition: transform var(--m-slow) var(--m-ease), box-shadow var(--m-base) var(--m-ease-io); }
+.brand:hover .brand-logo { box-shadow: 0 6px 20px rgba(8, 102, 255, .45); }
+
+/* Section tabs: a soft underline grows from the centre under the tab you
+   point at; the chosen tab keeps the bright one. */
+.subnav-pill { transition: color var(--m-fast) var(--m-ease-io); }
+.subnav-pill .i { transition: color var(--m-fast) var(--m-ease-io), transform var(--m-slow) var(--m-ease); }
+.subnav-pill::after {
+  content: ''; position: absolute; left: 10px; right: 10px; bottom: 0; height: 3px;
+  border-radius: 3px 3px 0 0; background: var(--line-ctl); pointer-events: none;
+  opacity: 0; scale: 0 1;
+  transition: scale var(--m-slow) var(--m-ease), opacity var(--m-base) var(--m-ease-io);
+}
+.subnav-pill:hover::after { opacity: 1; scale: 1 1; }
+.subnav-pill:hover .i { color: var(--link); }
+.subnav-pill.active::after { opacity: 1; scale: 1 1; }
+
+/* Segmented tabs */
+.tabs button, .seg button { transition: color var(--m-fast) var(--m-ease-io), background-color var(--m-base) var(--m-ease-io), box-shadow var(--m-base) var(--m-ease-io); }
+.tabs button:not(.active):hover, .seg button:not(.active):hover { background-color: color-mix(in srgb, var(--surface) 55%, transparent); }
+.seg button .i { transition: color var(--m-fast) var(--m-ease-io); }
+
+/* C ---------------------------------------------------------------- Buttons */
+.btn {
+  transition: background-color var(--m-base) var(--m-ease-io), border-color var(--m-base) var(--m-ease-io),
+              color var(--m-fast) var(--m-ease-io), box-shadow var(--m-base) var(--m-ease-io), transform var(--m-base) var(--m-ease);
+}
+.btn-primary { transition-property: background-position, box-shadow, transform, opacity; transition-duration: var(--m-slow); transition-timing-function: var(--m-ease); }
+.btn:not(.btn-primary, .btn-ghost, .btn-danger):hover:not(:disabled) { border-color: color-mix(in srgb, var(--tint-line) 70%, var(--btn-line)); box-shadow: var(--m-btn-shadow); }
+.btn-danger:hover:not(:disabled) { box-shadow: 0 6px 16px -6px color-mix(in srgb, var(--bad-fill) 45%, transparent); }
+.btn:active:not(:disabled) { transition-duration: .12s; }
+
+/* Focus rings settle in rather than appear. */
+@keyframes m-focus { from { outline-offset: 6px; outline-color: transparent; } }
+:is(.btn, .icon-btn, .tabs button, .seg button, .subnav-pill, .q-num, .cb-fab):focus-visible { animation: m-focus var(--m-base) var(--m-ease); }
+
+.icon-btn { transition: background-color var(--m-base) var(--m-ease-io), color var(--m-fast) var(--m-ease-io), box-shadow var(--m-base) var(--m-ease-io), transform var(--m-fast) var(--m-ease); }
+.topbar > .icon-btn:not(.hamburger):hover { box-shadow: 0 0 0 4px var(--hover-wash); }
+
+/* CareerBot, quiz palette, rating stars, file pickers: same timing everywhere. */
+:is(.cb-send-btn, .cb-tool-btn, .cb-mini-btn, .cb-quick-chip, .cb-link-row, .cb-suggest button, .cb-icon-btn, .cb-hist-item, .q-num, .star-btn, .demo-keys button) {
+  transition: var(--m-t-colour), box-shadow var(--m-base) var(--m-ease-io), transform var(--m-base) var(--m-ease);
+}
+input[type=file]::file-selector-button { transition: background-color var(--m-base) var(--m-ease-io), border-color var(--m-base) var(--m-ease-io); }
+input[type=file]::file-selector-button:hover { border-color: var(--tint-line); }
+.cb-send-btn:hover:not(:disabled) { box-shadow: var(--glow); }
+.cb-suggest button:hover, .cb-link-row:hover { box-shadow: var(--m-btn-shadow); }
+.q-num:hover { background-color: var(--surface-2); }
+.q-num.answered:hover, .q-num.marked:hover { filter: brightness(1.03); }
+
+/* D ------------------------------------------------------------------ Cards */
+
+/* The blue glow in a card's corner widens under the pointer. It is a
+   registered length, so it eases like any other value. */
+@media screen {
+  .kpi { --m-glow: 150px; background: radial-gradient(var(--m-glow) circle at 100% 0, var(--card-glow), transparent) var(--card); }
+  .stat { --m-glow: 130px; background: radial-gradient(var(--m-glow) circle at 100% 0, var(--card-glow), transparent) var(--card); }
+  .drive-card { --m-glow: 220px; background: radial-gradient(var(--m-glow) circle at 100% 0, var(--card-glow), transparent) var(--card); }
+  .kpi:hover { --m-glow: 240px; }
+  .stat:hover { --m-glow: 210px; }
+  .drive-card:hover { --m-glow: 340px; }
+  .stat-strip .stat { background: var(--surface); }
+}
+
+/* Every card shares one set of transitions. (.page .card outranks the base
+   file's own card transition, which leaves out transform.) */
+.page .card, .card, .kpi, .stat, .drive-card, .tile-link, .proj-thumb-card, .media-result, .option-card, .ac-course, .mi-cat-card, .roadmap-pick {
+  transition: var(--m-t-card);
+}
+
+/* Static panels on dashboards and in grids: brighter edge, deeper shadow. */
+.page :is(.grid, .dash, .dash > .stack, .ac-course-grid) > :is(.card, .chart-card):hover,
+div.kpi:hover, .page .stat:hover {
+  border-color: var(--tint-line);
+  box-shadow: var(--m-shadow-hover), var(--card-edge);
+}
+.stat-strip .stat:hover { box-shadow: none; background-color: var(--m-cell-hover); }
+
+/* Clickable cards: job and drive cards, quick tiles, linked figures, course,
+   project and listing cards, choice cards. They also lift (section I).
+   Listed one by one, not in :is(), so a chosen card keeps its own ring. */
+.drive-card:hover, .tile-link:hover, a.kpi:hover, a.stat:hover, .ac-course:hover, .proj-card:hover, .proj-thumb-card:hover,
+.mi-cat-card:hover, .roadmap-pick:hover, .media-result:hover, .ss-topic:hover, .ss-module:hover, .ss-goal:hover, label.card:hover, .page .grid > article.card:not(.ac-eval):hover {
+  border-color: var(--tint-line);
+  box-shadow: var(--m-shadow-hover), var(--card-edge);
+}
+.mi-cat-card:hover, .roadmap-pick:hover, .media-result:hover { border-color: var(--primary); }
+.mi-cat-card.selected:hover, .roadmap-pick.active:hover { box-shadow: inset 0 0 0 1px var(--primary), var(--m-shadow-hover); }
+.media-result[aria-pressed=true]:hover { box-shadow: 0 0 0 2px var(--primary), var(--m-shadow-hover); }
+
+/* Recruiter figures keep the card's own corners when focused by keyboard. */
+.kpis.hiring a.kpi:focus-visible { border-radius: var(--r-lg); border-color: var(--tint-line); }
+
+/* What sits inside a card answers too. */
+.logo-chip, .kpi-ico, .link-ico, .tl-ico, .ac-module-num, .ac-lesson-ico, .opt-key, .ring, .agenda-day, .chart-empty .disc, .pt-ico, .profile-facts .i, .proj-thumb-img, .proj-card-cover, .ac-course-band .i {
+  transition: transform var(--m-slow) var(--m-ease), box-shadow var(--m-base) var(--m-ease-io), background-color var(--m-base) var(--m-ease-io), border-color var(--m-base) var(--m-ease-io), color var(--m-fast) var(--m-ease-io), opacity var(--m-base) var(--m-ease-io), filter var(--m-base) var(--m-ease-io);
+}
+:is(.drive-card, .tile-link, .page .grid > article.card, .app-item, .link-row):hover .logo-chip { box-shadow: 0 6px 16px -4px rgba(8, 72, 170, .3); }
+.proj-card:hover .proj-card-cover { filter: saturate(1.08) brightness(1.03); }
+.ac-course:hover .ac-course-band .i { opacity: .75; }
+.option-card:hover .opt-key { background: var(--tint-2); color: var(--link); }
+.mi-cat-card:hover .mi-cat-head .i:first-child { color: var(--link); }
+.chart-card:hover .chart-toggle { color: var(--muted); }
+
+/* Auth page selling points */
+.auth-points li { transition: background-color var(--m-base) var(--m-ease-io), border-color var(--m-base) var(--m-ease-io); }
+.auth-points li:hover { background: rgba(255, 255, 255, .11); border-color: rgba(255, 255, 255, .26); }
+.auth-points li:hover .pt-ico { background: rgba(255, 255, 255, .24); }
+
+/* E ---------------------------------------------------------- Lists, rows */
+:is(.link-row, .note-row, .ready-item, .ac-lesson-row, .ac-quiz-row, .ac-outline-link, .ac-pick, .checks .check, .ac-module-head, .donut-list li, .funnel-row, .hbar, .skill-row, .trio > div, .profile-facts > div, .ac-sum-cell, .ac-builder-lesson, .ac-qlist li, .ac-log li, .cb-hist-item) {
+  transition: var(--m-t-colour), box-shadow var(--m-base) var(--m-ease-io);
+}
+:is(.link-title, .tl-main b, .agenda-main b, .progress-row b, .hbar-label, .hbar-val, .drive-card h3 a, .link-row > .i-arrow-right, .ac-outline-link span, .timeline time) {
+  transition: color var(--m-fast) var(--m-ease-io), transform var(--m-slow) var(--m-ease), translate var(--m-slow) var(--m-ease);
+}
+.link-row:hover .link-ico { box-shadow: 0 4px 12px -4px rgba(8, 72, 170, .3); }
+.app-item:hover .link-ico, .app-item:hover .logo-chip { border-color: var(--tint-line); }
+.agenda-item:hover .agenda-day { border-color: var(--tint-line); background: var(--tint); box-shadow: 0 6px 14px -6px rgba(8, 72, 170, .3); }
+.timeline li:hover .tl-main b { color: var(--link); }
+.timeline li:hover time { color: var(--muted); }
+.ac-lesson-row:hover .ac-lesson-ico, .ac-module-head:hover .ac-module-num { box-shadow: 0 4px 12px -4px rgba(8, 72, 170, .3); }
+.ac-builder-lesson:hover, .ac-qlist li:hover { background-color: var(--hover-wash); }
+.profile-facts > div:hover, .ac-sum-cell:hover, .trio > div:hover { background-color: var(--m-cell-hover); }
+.skill-row { margin-inline: -6px; padding-inline: 6px; border-radius: var(--r-sm); }
+.skill-row:hover { background-color: var(--hover-wash); }
+
+/* F ---------------------------------------------------- Charts and figures */
+.chart .hit { transition: fill var(--m-fast) var(--m-ease-io), stroke var(--m-fast) var(--m-ease-io); }
+.chart .crosshair { transition: opacity var(--m-fast) var(--m-ease-io); }
+.chart .dot { transition: r var(--m-base) var(--m-ease), opacity var(--m-fast) var(--m-ease-io); }
+.donut .arc { transition: opacity var(--m-base) var(--m-ease-io), stroke-width var(--m-slow) var(--m-ease); }
+.chart-tip { transition: opacity var(--m-fast) var(--m-ease-io), translate var(--m-base) var(--m-ease); }
+.chart-tip.moving { transition: opacity var(--m-fast) var(--m-ease-io), translate var(--m-base) var(--m-ease), left var(--m-base) var(--m-ease), top var(--m-base) var(--m-ease); }
+
+.hbar-fill, .bar-fill, .kpi-bar span, .progress-track i, .meter > span, .funnel-shape, .ac-progress-fill { transition-property: width, filter; transition-duration: .5s, var(--m-base); transition-timing-function: var(--ease-out), var(--m-ease-io); }
+.hbar:hover .hbar-fill, .progress-row:hover .progress-track i, .funnel-row:hover .funnel-shape,
+.ready-item:hover .meter > span, .kpi:hover .kpi-bar span, .skill-row:hover .bar-fill { filter: brightness(1.08) saturate(1.12); }
+:root[data-theme="dark"] :is(.hbar:hover .hbar-fill, .progress-row:hover .progress-track i, .funnel-row:hover .funnel-shape, .ready-item:hover .meter > span, .kpi:hover .kpi-bar span, .skill-row:hover .bar-fill) { filter: brightness(1.18) saturate(1.1); }
+.bar-row:hover .bar-fill { filter: brightness(.9) saturate(1.1); }
+:root[data-theme="dark"] .bar-row:hover .bar-fill { filter: brightness(1.18); }
+.hbar:hover .hbar-val, .funnel-row:hover .funnel-val b { color: var(--link); }
+.funnel-val b { transition: color var(--m-fast) var(--m-ease-io); }
+.donut-list li:hover { background-color: var(--surface-2); }
+
+/* G ----------------------------------------------------------------- Tables */
+tbody tr { transition: background-color var(--m-base) var(--m-ease-io); }
+tbody tr > td:first-child { transition: box-shadow var(--m-base) var(--m-ease-io), background-color var(--m-base) var(--m-ease-io); }
+tbody td.right:last-child { transition: background-color var(--m-base) var(--m-ease-io); }
+tbody tr:hover, tbody tr:hover td.right:last-child { background-color: var(--m-row-hover); }
+/* A thin accent marks the row under the pointer. */
+tbody tr:hover > td:first-child { box-shadow: inset 3px 0 0 var(--primary); }
+tbody tr:hover td .name { color: var(--link); }
+td .name { transition: color var(--m-fast) var(--m-ease-io); }
+/* Where rows become cards on narrow screens, each card answers on its own. */
+.as-cards tbody tr:hover > td:first-child { box-shadow: none; }
+.as-cards tbody tr { transition: background-color var(--m-base) var(--m-ease-io), border-color var(--m-base) var(--m-ease-io), box-shadow var(--m-base) var(--m-ease-io); }
+@container (min-width: 560px) {
+  .as-cards tbody:has(> tr + tr) > tr:hover { border-color: var(--tint-line); box-shadow: var(--shadow-sm); }
+}
+.th-sort { transition: color var(--m-fast) var(--m-ease-io); }
+
+/* H ---------------------------------------------- Dropdowns, disclosures */
+input, select, textarea { transition: border-color var(--m-base) var(--m-ease-io), box-shadow var(--m-base) var(--m-ease-io), background-color var(--m-base) var(--m-ease-io); }
+select:hover:enabled:not(:focus) { box-shadow: 0 4px 12px -6px rgba(8, 72, 170, .22); }
+
+/* Folding sections (module lists, instructions, history) open with a short
+   reveal; in browsers that can, the height eases too. */
+@keyframes m-reveal { from { opacity: 0; translate: 0 -6px; } }
+details[open] > :not(summary) { animation: m-reveal var(--m-slow) var(--m-ease) backwards; }
+details > summary { transition: color var(--m-fast) var(--m-ease-io), background-color var(--m-base) var(--m-ease-io); }
+.ac-details > summary:hover, .ac-expected summary:hover { color: var(--primary); }
+@supports selector(::details-content) and (interpolate-size: allow-keywords) {
+  details { interpolate-size: allow-keywords; }
+  details::details-content {
+    block-size: 0; overflow-y: clip; overflow-clip-margin: 8px;
+    transition: block-size var(--m-slow) var(--m-ease), content-visibility var(--m-slow) allow-discrete;
+  }
+  details[open]::details-content { block-size: auto; }
+}
+
+/* I ------------------------------------ Movement, touch, reduced motion */
+
+/* Lifts, zooms and nudges: only for a real pointer, and only when the reader
+   has not asked for less motion. */
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  /* Clickable cards lift; the existing per-card lifts are folded into this one. */
+  :is(.drive-card, .tile-link, a.kpi, a.stat, .ac-course, .proj-card, .proj-thumb-card, .mi-cat-card, .roadmap-pick, .media-result, .ss-topic, .ss-module, .ss-goal, label.card, .page .grid > article.card:not(.ac-eval)):hover {
+    transform: translateY(var(--m-lift)); translate: none;
+  }
+  /* Figures rise a little. */
+  div.kpi:hover, .page div.stat:hover { transform: translateY(var(--m-lift-sm)); translate: none; }
+  .stat-strip .stat:hover { transform: none; }
+
+  /* Inside cards */
+  :is(.drive-card, .tile-link, .page .grid > article.card, .app-item, .link-row):hover .logo-chip { transform: scale(1.06); }
+  .proj-thumb-card:hover .proj-thumb-img { transform: scale(1.05); }
+  .ac-course:hover .ac-course-band .i { transform: translateY(-2px) rotate(-6deg) scale(1.06); }
+  .ac-course:hover .tech-tile { transform: translateY(-3px); }
+  .ac-course:hover .tech-tile:nth-child(2) { transition-delay: 30ms; }
+  .ac-course:hover .tech-tile:nth-child(3) { transition-delay: 60ms; }
+  .ac-course:hover .tech-tile:nth-child(4) { transition-delay: 90ms; }
+  .tech-chip { transition: transform var(--dur, .18s) var(--ease, ease), box-shadow var(--dur, .18s) var(--ease, ease); }
+  .tech-chip:hover { transform: translateY(-1px); box-shadow: 0 3px 10px color-mix(in srgb, var(--tc) 22%, transparent); }
+  .ac-material:hover { border-color: var(--tint-line, var(--line-soft)); }
+  :is(.rec-card, .drive-card, .page .grid > article.card):hover .ring { transform: scale(1.05); }
+  .option-card:hover .opt-key { transform: scale(1.08); }
+  .chart-card:hover .chart-empty .disc { transform: translateY(-2px); }
+
+  /* Buttons */
+  .btn:not(.btn-primary, .btn-ghost):hover:not(:disabled) { transform: translateY(-1px); }
+  .btn:active:not(:disabled), .btn-primary:active:not(:disabled) { transform: translateY(0) scale(.98); }
+  .theme-btn:hover .i { transform: rotate(-18deg) scale(1.08); }
+  .cb-suggest button:hover, .cb-link-row:hover, .cb-send-btn:hover:not(:disabled) { transform: translateY(-1px); }
+  .star-btn:hover .i { transform: scale(1.15); }
+  .star-btn .i, .ac-back .i { transition: transform var(--m-slow) var(--m-ease); }
+  .ac-back:hover .i { transform: translateX(-3px); }
+  .cb-quick-chip:hover, .q-num:hover { transform: translateY(-1px); }
+
+  /* The bell answers with a single gentle sway. */
+  @keyframes m-bell { 0%, 100% { rotate: 0deg; } 30% { rotate: 10deg; } 60% { rotate: -6deg; } 85% { rotate: 2deg; } }
+  .topbar a.icon-btn[href="#/notifications"]:hover .i { transform-origin: 50% 15%; animation: m-bell .6s var(--m-ease); }
+
+  /* Menu */
+  .brand:hover .brand-logo { transform: rotate(-6deg) scale(1.05); }
+  .nav a:not(.active):hover .pill { transform: scale(1.08); }
+  .subnav-pill:hover .i { transform: translateY(-1px); }
+
+  /* Rows and lists */
+  .link-row:hover .link-ico, .note-row:hover .link-ico { transform: scale(1.06); }
+  .link-row:hover > .i-arrow-right { transform: translateX(3px); }
+  .app-item:hover .link-ico, .app-item:hover .logo-chip { transform: scale(1.05); }
+  .agenda-item:hover .agenda-day { transform: translateY(-2px); }
+  .timeline li:hover .tl-ico { transform: scale(1.1); }
+  .ac-lesson-row:hover .ac-lesson-ico, .ac-module-head:hover .ac-module-num { transform: scale(1.06); }
+  a.ac-outline-link:hover span { translate: 2px 0; }
+  .profile-facts > div:hover .i { transform: scale(1.12); }
+  .auth-points li:hover .pt-ico { transform: scale(1.06) rotate(-4deg); }
+  .hero .avatar { transition: transform var(--m-slow) var(--m-ease); }
+}
+
+/* Touch screens: no hover lift that sticks after a tap; a short press instead. */
+@media (hover: none), (pointer: coarse) {
+  .drive-card:hover, .tile-link:hover, a.kpi:hover, a.stat:hover, .ac-course:hover, div.kpi:hover, .page .stat:hover { transform: none; translate: none; }
+  .btn-primary:hover:not(:disabled), .cb-fab:hover { transform: none; }
+  a.kpi:hover .kpi-ico { transform: none; }
+  /* Listed after the resets above at the same weight, so the press wins. */
+  a.kpi:active, .page a.stat:active, .tile-link:active, .mi-cat-card:active, .roadmap-pick:active, .media-result:active,
+  .proj-thumb-card:active, label.card:active, .link-row:active, .app-item:active, .agenda-item:active {
+    transform: scale(var(--m-press)); translate: none; transition-duration: .12s;
+  }
+}
+
+/* Reduced motion: the base file already stops transitions and animations;
+   here every hover movement from both files is held still as well. */
+@media (prefers-reduced-motion: reduce) {
+  :is(.drive-card, .tile-link, a.kpi, a.stat, .ac-course, div.kpi, .stat, .btn, .btn-primary, .cb-fab, .icon-btn, .photo-edit-btn):is(:hover, :active) { transform: none !important; translate: none !important; }
+  :is(.icon-btn, .btn, .nav a, a.kpi, .photo-drop):hover :is(.i, .ico .i, .label, .kpi-ico, .photo-drop-ico) { transform: none !important; translate: none !important; }
+  details[open] > :not(summary) { animation: none; }
+}
+
+/* Paper never hovers. */
+@media print {
+  .nav a::before, .subnav-pill::after { display: none; }
+}

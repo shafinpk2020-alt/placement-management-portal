@@ -1,0 +1,39 @@
+/* Christmas greeting. Loaded by js/components/christmas.js on 25 December 2026 only. */
+.xmas { position: relative; overflow: hidden; color: #fff; background: linear-gradient(100deg, #0b3d2c, #14593c 55%, #0b3d2c); }
+.xmas[hidden] { display: none; }
+.xmas-in { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 20px 64px 10px 16px; }
+.xmas-tree { flex: none; width: 34px; }
+.xmas-tree svg { display: block; width: 100%; height: auto; }
+.xmas p { margin: 0; min-width: 0; font-size: .93rem; line-height: 1.4; color: #e6f5ec; }
+.xmas b { margin-right: 4px; font-size: 1.08rem; font-weight: 650; color: #ffe08a; }
+
+.xmas button { flex: none; border: 1px solid rgba(255, 255, 255, .45); background: rgba(255, 255, 255, .1); color: #fff; font: inherit; cursor: pointer; }
+.xmas button:hover { background: rgba(255, 255, 255, .22); }
+.xmas button:focus-visible { outline: 2px solid #ffe08a; outline-offset: 2px; }
+.xmas-snow-btn { min-height: 40px; padding: 0 16px; border-radius: 10px; font-size: .88rem; font-weight: 600; white-space: nowrap; }
+.xmas .xmas-x { position: absolute; right: 12px; bottom: 9px; width: 44px; height: 44px; display: grid; place-items: center; padding: 0; border-color: transparent; border-radius: 50%; background: none; }
+.xmas-x svg { width: 20px; height: 20px; }
+
+/* A string of bulbs along the top edge. */
+.xmas-lights { position: absolute; inset: 0 0 auto; display: flex; justify-content: space-around; border-top: 2px solid #06261b; }
+.xmas-lights i { --c: #ff5a5f; width: 7px; height: 10px; border-radius: 40% 40% 50% 50%; background: var(--c); box-shadow: 0 2px 9px var(--c); animation: xmas-glow 1.8s ease-in-out 10 alternate; }
+.xmas-lights i:nth-child(4n+2) { --c: #ffd25e; animation-delay: .45s; }
+.xmas-lights i:nth-child(4n+3) { --c: #5fd4ff; animation-delay: .9s; }
+.xmas-lights i:nth-child(4n) { --c: #7bea9c; animation-delay: 1.35s; }
+@keyframes xmas-glow { from { opacity: 1; } to { opacity: .4; } }
+
+/* Under the dialogs and messages, and never in the way of a click. */
+.xmas-snow { position: fixed; inset: 0; z-index: 940; overflow: hidden; pointer-events: none; color: #6ea6ea; }
+:root[data-theme="dark"] .xmas-snow { color: #e4f0ff; }
+.xmas-snow span { position: absolute; top: 0; }
+.xmas-snow svg { display: block; width: 100%; height: 100%; }
+
+@media (max-width: 720px) {
+  .xmas-in { justify-content: flex-start; flex-wrap: wrap; gap: 8px 12px; padding: 20px 56px 12px 14px; }
+  .xmas p { flex: 1 1 calc(100% - 46px); }
+  .xmas p b { display: block; }
+  .xmas .xmas-x { right: 6px; top: 14px; bottom: auto; }
+  .xmas-snow-btn { min-height: 44px; margin-left: 46px; }
+  .xmas-lights i:nth-child(n+13) { display: none; }
+}
+@media print { .xmas, .xmas-snow { display: none !important; } }
