@@ -49,7 +49,7 @@ export async function cmsSoftSkillsView({ query }) {
     pageHead({ eyebrow: 'AI Soft Skills Development Center', title: 'Soft skills', lede: 'Courses, training and progress in communication and workplace skills.' }),
     el('nav.subnav', { 'aria-label': 'Soft skills' }, tabs.map(([k, label]) => el(`a.subnav-pill${k === tab ? '.active' : ''}`, { href: `#${HOME}?tab=${k}`, text: label, 'aria-current': k === tab ? 'page' : null }))),
     await body(d, query, f),
-    el('p.small.muted.section', { text: `Answers are scored by ${d.ai.active ? `AI (${d.ai.model})` : 'the built-in evaluator. To use an AI model, set AI_API_KEY on the server'}. Estimated scores guide practice and are not official marks. Verified scores come from marked tests.` }));
+    el('p.small.muted.section', { text: `Answers are scored by ${d.ai.active ? `AI (${d.ai.model})` : 'the built-in evaluator'}. Estimated scores guide practice and are not official marks. Verified scores come from marked tests.` }));
 }
 
 /* ==========================================================================
@@ -64,10 +64,10 @@ async function analyticsTab(d, query) {
   return el('div', {},
     el('div.filters', { style: { marginBottom: '16px' } }, filters(d.options, query, 'overview')),
     el('div.kpis.ss-four', {},
-      kpi({ glyph: 'users', label: 'Students practising', value: `${a.practised} of ${a.students}`, detail: `${a.active_30} active in the last 30 days`, href: `#${HOME}?tab=students`, bar: a.students ? (a.practised / a.students) * 100 : 0 }),
-      kpi({ glyph: 'activity', label: 'Activities finished', value: a.sessions, detail: `${a.minutes} minutes of practice`, tone: 'teal' }),
-      kpi({ glyph: 'sparkle', label: 'Estimated score', value: a.estimated === null ? '—' : `${a.estimated}%`, detail: `Average of ${a.estimated_students} student${a.estimated_students === 1 ? '' : 's'} with 3 or more scored practices`, tone: 'violet' }),
-      kpi({ glyph: 'shield', label: 'Verified test score', value: a.verified === null ? '—' : `${a.verified}%`, detail: `Average of ${a.verified_students} student${a.verified_students === 1 ? '' : 's'}`, tone: 'green' })),
+      kpi({ glyph: 'users', label: 'Students practising', value: `${a.practised} of ${a.students}`, detail: `${a.active_30} active in the last 30 days`, href: `#${HOME}${qs({ tab: 'students', department: query.department, batch: query.batch })}`, bar: a.students ? (a.practised / a.students) * 100 : 0 }),
+      kpi({ glyph: 'activity', label: 'Activities finished', value: a.sessions, detail: `${a.minutes} minutes of practice`, tone: 'teal', show: 'Practice each week' }),
+      kpi({ glyph: 'sparkle', label: 'Estimated score', value: a.estimated === null ? '—' : `${a.estimated}%`, detail: `Average of ${a.estimated_students} student${a.estimated_students === 1 ? '' : 's'} with 3 or more scored practices`, tone: 'violet', show: 'Average by skill' }),
+      kpi({ glyph: 'shield', label: 'Verified test score', value: a.verified === null ? '—' : `${a.verified}%`, detail: `Average of ${a.verified_students} student${a.verified_students === 1 ? '' : 's'}`, tone: 'green', href: `#${HOME}${qs({ tab: 'students', department: query.department, batch: query.batch })}` })),
     el('div.dash', {},
       a.weeks.some(w => w.sessions) ? chartCard({ title: 'Practice each week', span: 7, hint: 'Last eight weeks', keys: WEEK,
         chart: groupedColumns(a.weeks.map(w => ({ label: shortDay(w.start), full: `Week from ${shortDay(w.start)}`, values: [w.sessions, w.students] })), { series: WEEK, describe: 'Practice each week' }),
@@ -117,9 +117,9 @@ export async function cmsSoftSkillsStudentView({ params }) {
       el('section.card.span-5.ss-overall', {}, el('div.row', {}, ringOrDash(p.overall, 'estimated'), el('div', {}, el('h2', { text: 'Overall score' }), el('p.small.muted', { text: p.overall === null ? `${p.scored_count} of ${p.scored_needed} scored practices needed` : `Estimated from ${p.scored_count} scored practices` }))),
         el('div.ss-verified', {}, icon('shield'), el('span.small', { text: p.verified.score === null ? 'No marked test taken' : `${p.verified.score}% verified, from ${p.verified.tests} marked test${p.verified.tests === 1 ? '' : 's'}` }))),
       el('div.span-7.kpis.ss-mini', {},
-        kpi({ glyph: 'activity', label: 'Activities', value: p.total.sessions, detail: `${p.total.minutes} minutes`, tone: 'teal' }),
-        kpi({ glyph: 'trophy', label: 'Streak', value: p.streak.current, detail: `Best: ${p.streak.best} day${p.streak.best === 1 ? '' : 's'}`, tone: 'amber' }),
-        kpi({ glyph: 'shield', label: 'Readiness', value: p.readiness?.band?.label || 'Not tested', detail: p.readiness ? date(p.readiness.on) : 'Timed assessment', tone: 'violet' })),
+        kpi({ glyph: 'activity', label: 'Activities', value: p.total.sessions, detail: `${p.total.minutes} minutes`, tone: 'teal', show: 'Recent activity' }),
+        kpi({ glyph: 'trophy', label: 'Streak', value: p.streak.current, detail: `Best: ${p.streak.best} day${p.streak.best === 1 ? '' : 's'}`, tone: 'amber', show: 'Practice activity' }),
+        kpi({ glyph: 'shield', label: 'Readiness', value: p.readiness?.band?.label || 'Not tested', detail: p.readiness ? date(p.readiness.on) : 'Timed assessment', tone: 'violet', show: 'Skill by skill' })),
       radarCard(p, { span: 6, who: 'the' }), el('section.card.span-6', {}, sectionHead('Skill by skill', { hint: 'Estimated' }), skillBars(p.dimensions)),
       heatCard(p, { span: 6 }),
       el('section.card.span-6', {}, sectionHead('Weak areas', { hint: 'The student\'s own words are not shown to staff' }), p.weaknesses.areas.length

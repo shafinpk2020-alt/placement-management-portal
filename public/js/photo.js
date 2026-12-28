@@ -11,7 +11,7 @@
    straight away, in this tab and in any other that is open.
    ========================================================================== */
 import { el, initials } from './ui.js';
-import { api, token } from './api.js';
+import { api } from './api.js';
 import { state, subscribe } from './store.js';
 
 const BATCH = 200;                // people per request; the server accepts 300
@@ -64,9 +64,7 @@ async function load(id) {
   if (!photo?.v || photo.url || photo.loading) return;
   photo.loading = true;
   try {
-    const res = await fetch(`/api/photos/${id}?v=${photo.v}`, { headers: { Authorization: `Bearer ${token.get()}` } });
-    if (!res.ok) throw new Error('unavailable');
-    const blob = await res.blob();
+    const blob = await api.blob(`/photos/${id}?v=${photo.v}`);
     if (known.get(id) !== photo) return;       // replaced or signed out meanwhile
     photo.url = URL.createObjectURL(blob);
   } catch {
@@ -100,7 +98,7 @@ async function lookUp() {
   for (let i = 0; i < ids.length; i += BATCH) {
     const some = ids.slice(i, i + BATCH);
     try {
-      const { photos } = await api.get(`/photos?ids=${some.join(',')}`, { quiet: true });
+      const { photos } = await api.get(`/photos?ids=${some.join(',')}`, { quiet: true, background: true });
       if (who !== owner) return;
       for (const id of some) if (!(changed.get(id) >= asked)) learn(id, photos[id] || null);
     } catch { /* initials stay up; the next page asks again */ }

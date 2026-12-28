@@ -20,6 +20,7 @@ const { requireRole } = require('../middleware/auth');
 const { hasPermission, ACADEMY_PERMISSIONS } = require('../utils/activity');
 const { notify, notifyMany } = require('../utils/notify');
 const { cleanText } = require('../utils/validate');
+const { readPage, orderBy, paging } = require('../utils/paginate');
 const { buildXlsx } = require('../utils/export');
 const fs = require('fs');
 const path = require('path');
@@ -869,20 +870,28 @@ router.post('/attempt-grants', (req, res) => {
 /* ==========================================================================
    Enrolments
    ========================================================================== */
+const ENROLLMENT_SORTS = {
+  student: 'u.name COLLATE NOCASE', course: 'c.title COLLATE NOCASE', status: 'e.status', how: 'e.source',
+  progress: 'e.progress_pct', enrolled: 'e.enrolled_at', due: 'e.due_date', active: 'e.last_activity_at'
+};
 router.get('/enrollments', need('manage_academy_enrollments', 'view_academy_reports'), (req, res) => {
+  const p = readPage(req.query, ENROLLMENT_SORTS);
   const courseId = id(req.query.course_id);
   const status = ['active', 'completed', 'dropped', 'suspended'].includes(req.query.status) ? req.query.status : null;
-  const q = `%${String(req.query.q || '').trim().slice(0, 60)}%`;
-  const rows = db.prepare(`
-    SELECT e.*, u.name AS student_name, u.email, s.roll_no, s.department, s.batch_year, c.title AS course_title, c.code AS course_code,
-           ab.name AS assigned_by_name
+  const q = `%${String(req.query.q || '').trim().slice(0, 60).replace(/[%_\\]/g, '\\$&')}%`;
+  const args = [courseId, courseId, status, status, q, q, q];
+  const from = `
     FROM course_enrollments e JOIN users u ON u.id = e.student_id LEFT JOIN students s ON s.user_id = e.student_id
     JOIN courses c ON c.id = e.course_id LEFT JOIN users ab ON ab.id = e.assigned_by
     WHERE (? IS NULL OR e.course_id = ?) AND (? IS NULL OR e.status = ?)
-      AND (u.name LIKE ? OR u.email LIKE ? OR IFNULL(s.roll_no, '') LIKE ?)
-    ORDER BY e.enrolled_at DESC LIMIT 1000
-  `).all(courseId, courseId, status, status, q, q, q);
-  res.json({ enrollments: rows });
+      AND (u.name LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\' OR IFNULL(s.roll_no, '') LIKE ? ESCAPE '\\')`;
+  const cut = p ? paging(p, db.prepare(`SELECT COUNT(*) ${from}`).pluck().get(...args)) : { limit: 1000, offset: 0 };
+  const rows = db.prepare(`
+    SELECT e.*, u.name AS student_name, u.email, s.roll_no, s.department, s.batch_year, c.title AS course_title, c.code AS course_code,
+           ab.name AS assigned_by_name ${from}
+    ORDER BY ${orderBy(p, ENROLLMENT_SORTS, 'e.enrolled_at DESC, e.id DESC')} LIMIT ? OFFSET ?
+  `).all(...args, cut.limit, cut.offset);
+  res.json({ enrollments: rows, paging: cut.info });
 });
 
 router.get('/enrollments/:id', need('manage_academy_enrollments', 'view_academy_reports', 'approve_academy_certificates', 'evaluate_academy_assignments'), (req, res) => {
@@ -995,19 +1004,23 @@ router.patch('/enrollments/:id', need('manage_academy_enrollments'), (req, res) 
    Assignment and project evaluation
    ========================================================================== */
 router.get('/submissions', need('evaluate_academy_assignments'), (req, res) => {
+  const p = readPage(req.query);
   const status = ['submitted', 'approved', 'revision_required', 'rejected'].includes(req.query.status) ? req.query.status : null;
   const courseId = id(req.query.course_id);
-  const rows = db.prepare(`
-    SELECT s.*, a.title AS assignment_title, a.instructions, a.submission_type, a.max_marks, a.pass_marks, a.course_id,
-           c.title AS course_title, m.title AS module_title, u.name AS student_name, st.roll_no, st.department, rb.name AS reviewer_name
+  const from = `
     FROM assignment_submissions s
     JOIN course_assignments a ON a.id = s.assignment_id JOIN courses c ON c.id = a.course_id
     LEFT JOIN course_modules m ON m.id = a.module_id JOIN users u ON u.id = s.student_id
     LEFT JOIN students st ON st.user_id = s.student_id LEFT JOIN users rb ON rb.id = s.reviewed_by
     WHERE (? IS NULL OR s.status = ?) AND (? IS NULL OR a.course_id = ?)
-      AND s.version = (SELECT MAX(version) FROM assignment_submissions x WHERE x.assignment_id = s.assignment_id AND x.student_id = s.student_id)
-    ORDER BY s.status = 'submitted' DESC, s.submitted_at ASC LIMIT 500
-  `).all(status, status, courseId, courseId);
+      AND s.version = (SELECT MAX(version) FROM assignment_submissions x WHERE x.assignment_id = s.assignment_id AND x.student_id = s.student_id)`;
+  const args = [status, status, courseId, courseId];
+  const cut = p ? paging(p, db.prepare(`SELECT COUNT(*) ${from}`).pluck().get(...args)) : { limit: 500, offset: 0 };
+  const rows = db.prepare(`
+    SELECT s.*, a.title AS assignment_title, a.instructions, a.submission_type, a.max_marks, a.pass_marks, a.course_id,
+           c.title AS course_title, m.title AS module_title, u.name AS student_name, st.roll_no, st.department, rb.name AS reviewer_name ${from}
+    ORDER BY s.status = 'submitted' DESC, s.submitted_at ASC, s.id ASC LIMIT ? OFFSET ?
+  `).all(...args, cut.limit, cut.offset);
   const reviews = db.prepare(`
     SELECT r.*, u.name AS reviewer_name FROM assignment_reviews r LEFT JOIN users u ON u.id = r.reviewer_id
     WHERE r.submission_id IN (SELECT id FROM assignment_submissions WHERE assignment_id IN (SELECT assignment_id FROM assignment_submissions WHERE id IN (${rows.map(() => '?').join(',') || 'NULL'})))
@@ -1018,6 +1031,7 @@ router.get('/submissions', need('evaluate_academy_assignments'), (req, res) => {
     WHERE (s.assignment_id || ':' || s.student_id) IN (${rows.map(() => '?').join(',')}) ORDER BY s.version DESC
   `).all(...rows.map(r => `${r.assignment_id}:${r.student_id}`)) : [];
   res.json({
+    paging: cut.info,
     submissions: rows.map(r => ({
       ...r,
       history: history.filter(h => h.assignment_id === r.assignment_id && h.student_id === r.student_id && h.id !== r.id)
@@ -1072,16 +1086,18 @@ router.post('/submissions/:id/review', need('evaluate_academy_assignments'), (re
 });
 
 router.get('/projects', need('evaluate_academy_assignments'), (req, res) => {
+  const pg = readPage(req.query);
   const status = ['submitted', 'approved', 'revision_required', 'rejected'].includes(req.query.status) ? req.query.status : null;
+  const cut = pg ? paging(pg, db.prepare('SELECT COUNT(*) FROM course_projects p JOIN courses c ON c.id = p.course_id JOIN users u ON u.id = p.student_id WHERE (? IS NULL OR p.status = ?)').pluck().get(status, status)) : { limit: 500, offset: 0 };
   const rows = db.prepare(`
     SELECT p.*, c.title AS course_title, c.project_title, c.project_brief, c.project_max_marks, c.project_pass_marks, c.project_requirements_json,
            u.name AS student_name, st.roll_no, st.department, sp.title AS showcase_title
     FROM course_projects p JOIN courses c ON c.id = p.course_id JOIN users u ON u.id = p.student_id
     LEFT JOIN students st ON st.user_id = p.student_id LEFT JOIN student_projects sp ON sp.id = p.showcase_project_id
-    WHERE (? IS NULL OR p.status = ?) ORDER BY p.status = 'submitted' DESC, p.submitted_at ASC LIMIT 500
-  `).all(status, status);
-  const reviews = db.prepare('SELECT r.*, u.name AS reviewer_name FROM course_project_reviews r LEFT JOIN users u ON u.id = r.reviewer_id ORDER BY r.id DESC').all();
-  res.json({ projects: rows.map(p => ({ ...p, project_requirements: A.parseJson(p.project_requirements_json, []), reviews: reviews.filter(r => r.project_id === p.id) })) });
+    WHERE (? IS NULL OR p.status = ?) ORDER BY p.status = 'submitted' DESC, p.submitted_at ASC, p.id ASC LIMIT ? OFFSET ?
+  `).all(status, status, cut.limit, cut.offset);
+  const reviews = db.prepare('SELECT r.*, u.name AS reviewer_name FROM course_project_reviews r LEFT JOIN users u ON u.id = r.reviewer_id WHERE r.project_id IN (SELECT value FROM json_each(?)) ORDER BY r.id DESC').all(JSON.stringify(rows.map(r => r.id)));
+  res.json({ paging: cut.info, projects: rows.map(p => ({ ...p, project_requirements: A.parseJson(p.project_requirements_json, []), reviews: reviews.filter(r => r.project_id === p.id) })) });
 });
 
 router.post('/projects/:id/review', need('evaluate_academy_assignments'), (req, res) => {
@@ -1107,17 +1123,20 @@ router.post('/projects/:id/review', need('evaluate_academy_assignments'), (req, 
 /* ==========================================================================
    Certificate approval
    ========================================================================== */
+const REQUEST_SORTS = { student: 'u.name COLLATE NOCASE', course: 'c.title COLLATE NOCASE', requested: 'r.requested_at', status: 'r.status', reviewer: 'rb.name COLLATE NOCASE' };
 router.get('/certificate-requests', need('approve_academy_certificates', 'view_academy_reports'), (req, res) => {
+  const p = readPage(req.query, REQUEST_SORTS);
   const status = ['pending', 'approved', 'rejected', 'cancelled'].includes(req.query.status) ? req.query.status : null;
+  const cut = p ? paging(p, db.prepare('SELECT COUNT(*) FROM certificate_requests r JOIN courses c ON c.id = r.course_id JOIN users u ON u.id = r.student_id WHERE (? IS NULL OR r.status = ?)').pluck().get(status, status)) : { limit: 500, offset: 0 };
   const rows = db.prepare(`
     SELECT r.*, c.title AS course_title, c.code AS course_code, u.name AS student_name, u.email, st.roll_no, st.department, st.batch_year,
            rb.name AS reviewer_name, x.certificate_code
     FROM certificate_requests r JOIN courses c ON c.id = r.course_id JOIN users u ON u.id = r.student_id
     LEFT JOIN students st ON st.user_id = r.student_id LEFT JOIN users rb ON rb.id = r.reviewed_by
     LEFT JOIN certificates x ON x.id = r.certificate_id
-    WHERE (? IS NULL OR r.status = ?) ORDER BY r.status = 'pending' DESC, r.requested_at DESC LIMIT 500
-  `).all(status, status);
-  res.json({ requests: rows.map(r => ({ ...r, snapshot: A.parseJson(r.eligibility_json, {}) })) });
+    WHERE (? IS NULL OR r.status = ?) ORDER BY ${orderBy(p, REQUEST_SORTS, "r.status = 'pending' DESC, r.requested_at DESC, r.id DESC")} LIMIT ? OFFSET ?
+  `).all(status, status, cut.limit, cut.offset);
+  res.json({ paging: cut.info, requests: rows.map(r => ({ ...r, snapshot: A.parseJson(r.eligibility_json, {}) })) });
 });
 
 router.get('/certificate-requests/:id', need('approve_academy_certificates', 'view_academy_reports'), (req, res) => {
@@ -1183,26 +1202,31 @@ router.post('/certificate-requests/:id/reject', need('approve_academy_certificat
   res.json({ message: 'Request rejected. The student has been told why.' });
 });
 
+const CERTIFICATE_SORTS = { code: 'x.certificate_code', student: 'x.student_name COLLATE NOCASE', course: 'x.course_title COLLATE NOCASE', issued: 'x.issue_date', status: 'x.status', verified: 'x.verification_count' };
 /** Every issued certificate. q matches the student's name or ID (roll number), the certificate ID or the course. */
 router.get('/certificates', need('approve_academy_certificates', 'view_academy_reports'), (req, res) => {
   const q = `%${String(req.query.q || '').trim().slice(0, 60).replace(/[%_\\]/g, '\\$&')}%`;
+  const p = readPage(req.query, CERTIFICATE_SORTS);
   const status = ['issued', 'revoked'].includes(req.query.status) ? req.query.status : null;
   const courseId = id(req.query.course_id);
-  const rows = db.prepare(`
-    SELECT x.*, COALESCE(x.student_roll_no, st.roll_no) AS roll_no, st.department, rv.name AS revoked_by_name
+  const from = `
     FROM certificates x LEFT JOIN students st ON st.user_id = x.student_id LEFT JOIN users rv ON rv.id = x.revoked_by
     WHERE (x.student_name LIKE @q ESCAPE '\\' OR x.certificate_code LIKE @q ESCAPE '\\' OR x.course_title LIKE @q ESCAPE '\\'
            OR x.student_roll_no LIKE @q ESCAPE '\\' OR st.roll_no LIKE @q ESCAPE '\\')
-      AND (@status IS NULL OR x.status = @status) AND (@course IS NULL OR x.course_id = @course)
-    ORDER BY x.id DESC LIMIT 1000
-  `).all({ q, status, course: courseId });
+      AND (@status IS NULL OR x.status = @status) AND (@course IS NULL OR x.course_id = @course)`;
+  const args = { q, status, course: courseId };
+  const cut = p ? paging(p, db.prepare(`SELECT COUNT(*) ${from}`).pluck().get(args)) : { limit: 1000, offset: 0 };
+  const rows = db.prepare(`
+    SELECT x.*, COALESCE(x.student_roll_no, st.roll_no) AS roll_no, st.department, rv.name AS revoked_by_name ${from}
+    ORDER BY ${orderBy(p, CERTIFICATE_SORTS, 'x.id DESC')} LIMIT @limit OFFSET @offset
+  `).all({ ...args, limit: cut.limit, offset: cut.offset });
   const totals = db.prepare(`
     SELECT COUNT(*) AS total, SUM(status = 'issued') AS issued, SUM(status = 'revoked') AS revoked,
            COALESCE(SUM(verification_count), 0) AS verifications
     FROM certificates
   `).get();
   const courses = db.prepare('SELECT DISTINCT course_id AS id, course_title AS title FROM certificates WHERE course_id IS NOT NULL ORDER BY course_title').all();
-  res.json({ certificates: rows, totals, courses });
+  res.json({ certificates: rows, totals, courses, paging: cut.info });
 });
 
 /**

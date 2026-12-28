@@ -1868,6 +1868,10 @@ CREATE TABLE IF NOT EXISTS interview_slot_invites (
 ensureColumn('interviews', 'slot_id', 'INTEGER REFERENCES interview_slots(id) ON DELETE SET NULL');
 db.exec('CREATE INDEX IF NOT EXISTS idx_interviews_slot ON interviews(slot_id)');
 
+// Career Development & Events Center (utils/events.js), and the job a student is working towards.
+require('./events_schema')(db);
+ensureColumn('students', 'target_role', "TEXT NOT NULL DEFAULT ''");
+
 // Ensure every student has a visibility row without overwriting any existing
 // rows. A missing row is created private (BUG-038).
 db.exec(`
@@ -1875,5 +1879,15 @@ db.exec(`
     (student_id, show_to_recruiters, allow_resume_download, allow_contact_enquiry, officer_approved)
   SELECT user_id, 0, 0, 0, 0 FROM students;
 `);
+
+require('./ai_schema')(db);
+
+// Demonstration records. The seed script's accounts and the "(Demo drive)"
+// listings are marked once, when the columns are first added; everything
+// registered or posted from then on starts unmarked.
+require('./demo_records')(db);
+
+// MESKC CONNECT, the student community (utils/community).
+require('./community_schema')(db);
 
 module.exports = db;

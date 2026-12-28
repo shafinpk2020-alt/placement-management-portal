@@ -449,7 +449,7 @@ export async function resumeBuilderView() {
           el('h1', { text: 'ATS-friendly resume builder' }),
           el('p.muted', { text: 'Build a resume that company screening software (ATS) can read, check it, and download it.' })
         ),
-        el('div.row.wrap', {}, saveNote, syncBtn, printBtn, saveBtn,
+        el('div.row.wrap', {}, saveNote, el('a.btn', { href: '#/career/resume-analysis?source=builder', text: 'Full analysis' }), syncBtn, printBtn, saveBtn,
           hasWord ? downloadBtn('docx', 'Download Word', 'button.btn') : null,
           downloadBtn('pdf', 'Download PDF', 'button.btn.btn-primary'))
       )

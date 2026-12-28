@@ -264,11 +264,11 @@ export async function printCertificate(svgPath) {
 }
 
 /** Where a certificate's preview, PDF and public verification page are. */
-export const certificatePaths = (code) => ({
-  svg: `/academy/certificates/${encodeURIComponent(code)}/preview.svg`,
-  pdf: `/academy/certificates/${encodeURIComponent(code)}/pdf`,
-  verify: `/verify/${encodeURIComponent(code)}`
-});
+export const certificatePaths = (code) => {
+  // Event certificates (MEVT-…) have their own records; the drawing and the verification page are shared.
+  const base = `/${/^MEVT-/.test(code) ? 'events' : 'academy'}/certificates/${encodeURIComponent(code)}`;
+  return { svg: `${base}/preview.svg`, pdf: `${base}/pdf`, verify: `/verify/${encodeURIComponent(code)}` };
+};
 
 export function certificateActions(c, { compact = false } = {}) {
   const p = certificatePaths(c.certificate_code);

@@ -3,6 +3,7 @@ import {
   setLabel, el, input, select, toast, confirmAction, stat, statusBadge, emptyState, dateTime, loading
 } from '../ui.js';
 import { navigate } from '../router.js';
+import { tryLater } from '../connection.js';
 import { is } from '../store.js';
 
 function assessSubNav(activePath) {
@@ -29,6 +30,12 @@ function fmtSeconds(sec) {
 /* ==========================================================================
    Available Assessments (Student)
    ========================================================================== */
+/* The menu lists tests by kind. The officer's categories are sorted into them by
+   name, and anything that is neither aptitude nor programming is technical. */
+const GROUPS = { aptitude: 'Aptitude tests', technical: 'Technical assessments', programming: 'Programming assessments' };
+const groupOf = (name) => (/aptitude|reasoning|verbal|quantitative/i.test(name) ? 'aptitude'
+  : /programming|python|java|sql|web dev|\bC\b|coding/i.test(name) ? 'programming' : 'technical');
+
 export async function assessmentsListView({ query }) {
   const { categories } = await api.get('/assessments/categories');
   const list = el('div');
@@ -36,17 +43,19 @@ export async function assessmentsListView({ query }) {
   const q = input('q', { type: 'search', placeholder: 'Search assessments…', value: query.q || '', style: { minWidth: '230px' } });
   const cat = select('category_id', [
     ['', 'All categories'],
+    ...Object.entries(GROUPS),
     ...categories.map(c => [String(c.id), `${c.icon || '📝'} ${c.name}`])
-  ], query.category_id || '');
+  ], GROUPS[query.group] ? query.group : query.category_id || '');
 
   async function run() {
     list.replaceChildren(loading('Loading assessments…'));
     const p = new URLSearchParams();
     if (q.value.trim()) p.set('q', q.value.trim());
-    if (cat.value) p.set('category_id', cat.value);
+    if (cat.value && !GROUPS[cat.value]) p.set('category_id', cat.value);
 
     try {
-      const { assessments } = await api.get(`/assessments?${p}`);
+      const found = (await api.get(`/assessments?${p}`)).assessments;
+      const assessments = GROUPS[cat.value] ? found.filter(a => groupOf(a.category_name) === cat.value) : found;
       if (!assessments.length) {
         list.replaceChildren(emptyState('📝', 'No assessments available', 'Published tests from your Career & Assessment Officer appear here.'));
         return;
@@ -99,12 +108,16 @@ export async function assessmentsListView({ query }) {
 
   let timer;
   q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
-  cat.addEventListener('change', run);
+  // A new address, so the menu marks the kind on screen.
+  cat.addEventListener('change', () => {
+    const next = new URLSearchParams({ ...(cat.value && { [GROUPS[cat.value] ? 'group' : 'category_id']: cat.value }), ...(q.value.trim() && { q: q.value.trim() }) }).toString();
+    navigate(next ? `/assessments?${next}` : '/assessments');
+  });
   run();
 
   return el('div.page', {},
     el('div.page-head', {},
-      el('h1', { text: 'Assessments' }),
+      el('h1', { text: GROUPS[query.group] || 'Assessments' }),
       el('p.muted', { text: 'Timed aptitude, verbal, programming and technical tests. You get your score as soon as you submit.' })
     ),
     assessSubNav('/assessments'),
@@ -241,17 +254,28 @@ export async function assessmentRunnerView({ params }) {
     }
   }, 1000);
 
+  const unsaved = new Map();     // question -> what to send again once the portal is back
+  let waiting = false;
+
   async function saveAnswer(qid, optionId, reviewFlag) {
     statusNode.textContent = 'Saving…';
+    unsaved.set(qid, [optionId, reviewFlag]);
     try {
       await api.post(`/assessments/attempts/${attempt.id}/answer`, {
         question_id: qid,
         selected_option_id: optionId,
         is_marked_review: reviewFlag
       });
-      statusNode.textContent = 'Saved';
+      const last = unsaved.get(qid);
+      if (last && last[0] === optionId && last[1] === reviewFlag) unsaved.delete(qid);
+      statusNode.textContent = unsaved.size ? notSaved() : 'Saved';
     } catch (e) {
-      statusNode.textContent = e.message;
+      statusNode.textContent = e.unanswered ? notSaved() : e.message;
+      if (e.unanswered) {
+        if (!waiting) { waiting = true; tryLater(e, saveAgain); }
+        return;
+      }
+      unsaved.delete(qid);
       if (e.payload?.result_id) {
         clearInterval(interval);
         navigate(`/assessments/results/${e.payload.result_id}`);
@@ -259,17 +283,27 @@ export async function assessmentRunnerView({ params }) {
     }
   }
 
+  const notSaved = () => `${unsaved.size} answer${unsaved.size === 1 ? '' : 's'} not saved yet. Sent again by itself.`;
+  async function saveAgain() {
+    waiting = false;
+    if (submitting || !timerNode.isConnected) return;
+    for (const [qid, [optionId, reviewFlag]] of [...unsaved]) await saveAnswer(qid, optionId, reviewFlag);
+  }
+
   async function submitNow(auto = false) {
-    if (submitting) return;
+    if (submitting || !timerNode.isConnected) return;
     submitting = true;
-    clearInterval(interval);
     try {
       const res = await api.post(`/assessments/attempts/${attempt.id}/submit`, { answers });
+      clearInterval(interval);
       toast(auto ? 'Time expired — assessment submitted automatically.' : res.message);
       navigate(`/assessments/results/${res.result.id}`);
     } catch (e) {
       submitting = false;
-      toast(e.message, 'error');
+      if (auto && e.unanswered) {
+        statusNode.textContent = 'Time is up. Not submitted yet: this is sent again by itself. Keep this page open.';
+        tryLater(e, () => submitNow(true));
+      } else toast(e.message, 'error');
     }
   }
 
@@ -284,11 +318,16 @@ export async function assessmentRunnerView({ params }) {
           class: cls.join(' '),
           text: String(idx + 1),
           title: `Question ${idx + 1}`,
-          onclick: () => { currentIndex = idx; renderQuestion(); renderPalette(); }
+          'aria-label': `Question ${idx + 1}${answers[q.id] ? ', answered' : ', not answered'}${markedSet.has(q.id) ? ', marked for review' : ''}`,
+          'aria-current': idx === currentIndex ? 'true' : null,
+          onclick: () => { currentIndex = idx; renderQuestion(); renderPalette(); paletteHost.children[idx].focus(); }
         });
       })
     );
   }
+
+  /* After Next or Previous the reader starts at the new question, not at the top of the page. */
+  const toQuestion = () => qCardHost.querySelector('.q-text')?.focus({ preventScroll: true });
 
   function renderQuestion() {
     const q = questions[currentIndex];
@@ -300,15 +339,18 @@ export async function assessmentRunnerView({ params }) {
       const letter = String.fromCharCode(65 + oi);
       const active = Number(chosen) === Number(opt.id);
       return el('label', {
-        class: `option-card${active ? ' selected' : ''}`,
-        onclick: () => {
-          answers[q.id] = opt.id;
-          renderQuestion();
-          renderPalette();
-          saveAnswer(q.id, opt.id, markedSet.has(q.id));
-        }
+        class: `option-card${active ? ' selected' : ''}`
       },
-        el('input', { type: 'radio', name: `q_${q.id}`, checked: active }),
+        el('input', {
+          type: 'radio', name: `q_${q.id}`, checked: active,
+          onchange: () => {
+            answers[q.id] = opt.id;
+            renderQuestion();
+            renderPalette();
+            qCardHost.querySelector('input:checked')?.focus({ preventScroll: true });   // the arrow keys go on from here
+            saveAnswer(q.id, opt.id, markedSet.has(q.id));
+          }
+        }),
         el('span.opt-key.mono', { text: letter }),
         el('span.grow', { text: opt.option_text })
       );
@@ -334,14 +376,14 @@ export async function assessmentRunnerView({ params }) {
             }
           })
         ),
-        el('h2', { style: { marginBottom: '16px', fontSize: '1.12rem', lineHeight: '1.45' }, text: q.question_text }),
-        el('div.stack-sm', {}, optNodes),
+        el('h2.q-text', { tabindex: '-1', style: { marginBottom: '16px', fontSize: '1.12rem', lineHeight: '1.45' }, text: q.question_text }),
+        el('div.stack-sm', { role: 'radiogroup', 'aria-label': `Answers for question ${currentIndex + 1}` }, optNodes),
         el('div.row.between.wrap', { style: { marginTop: '20px', paddingTop: '14px', borderTop: '1px solid var(--line-soft)' } },
           el('div.row', {},
             el('button.btn', {
               text: '← Previous',
               disabled: currentIndex === 0,
-              onclick: () => { currentIndex--; renderQuestion(); renderPalette(); }
+              onclick: () => { currentIndex--; renderQuestion(); renderPalette(); toQuestion(); }
             }),
             chosen ? el('button.btn.btn-ghost', {
               text: 'Clear choice',
@@ -357,7 +399,7 @@ export async function assessmentRunnerView({ params }) {
             currentIndex < questions.length - 1
               ? el('button.btn.btn-primary', {
                 text: 'Next →',
-                onclick: () => { currentIndex++; renderQuestion(); renderPalette(); }
+                onclick: () => { currentIndex++; renderQuestion(); renderPalette(); toQuestion(); }
               })
               : el('button.btn.btn-primary', {
                 text: 'Finish and submit',

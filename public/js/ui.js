@@ -1,8 +1,16 @@
 /* Small DOM + formatting toolkit. No framework, no build step. */
 import { icon, hasIcon, parseGlyphs, glyphIcon } from './icons.js';
-export { icon, glyphIcon };
+import { errorText } from './api.js';
+export { icon, glyphIcon, errorText };
 
 /** Where a table has no room, each row becomes a card; its cells need their own heading. */
+/** A column of buttons has no visible heading; screen readers still need one. */
+function nameHeads(table) {
+  for (const th of table.querySelectorAll('thead th')) {
+    if (!th.textContent.trim() && !th.querySelector('input, button, [aria-label]')) th.append(el('span.sr-only', { text: 'Actions' }));
+  }
+}
+
 function labelCells(table) {
   const heads = [...table.querySelectorAll('thead th')].map(th => th.textContent.trim());
   for (const tr of table.querySelectorAll('tbody tr')) {
@@ -52,7 +60,55 @@ function fitTabs(strip) {
 }
 
 /* ------------------------------------------------ sortable, paged tables */
-const PAGE_SIZE = 20;
+export const PAGE_SIZES = [10, 25, 50, 100];
+const SIZE_KEY = 'meskc.pageSize';
+/** Rows per page: one choice for every list, remembered in this browser. */
+export function pageSize(set) {
+  if (PAGE_SIZES.includes(set)) try { localStorage.setItem(SIZE_KEY, String(set)); } catch (_) { /* private window */ }
+  let kept = 0;
+  try { kept = Number(localStorage.getItem(SIZE_KEY)); } catch (_) { /* private window */ }
+  return PAGE_SIZES.includes(set) ? set : PAGE_SIZES.includes(kept) ? kept : 25;
+}
+
+/**
+ * The bar under every long list: how many there are, rows per page, and the
+ * page buttons. show() takes { page, pages, total, from, to, page_size }.
+ * Buttons at either end stay focusable, so the keyboard never loses its place.
+ */
+export function pagerBar({ go, resize }) {
+  let now = null;
+  const range = el('span.pager-range', { role: 'status' });
+  const where = el('span.pager-page');
+  const size = el('select', {
+    'aria-label': 'Rows per page',
+    onchange: () => { pageSize(Number(size.value)); resize(Number(size.value)); }
+  }, PAGE_SIZES.map(n => el('option', { value: String(n), text: String(n) })));
+  const step = (label, glyph, to) => {
+    const b = el('button.icon-btn', { type: 'button', 'aria-label': label, onclick: () => { if (b.getAttribute('aria-disabled') !== 'true') go(to(now)); } }, icon(glyph));
+    return b;
+  };
+  const buttons = [
+    step('First page', 'chevrons-left', () => 1), step('Previous page', 'chevron-left', p => p.page - 1),
+    step('Next page', 'chevron-right', p => p.page + 1), step('Last page', 'chevrons-right', p => p.pages)
+  ];
+  const node = el('nav.pager.hidden', { 'aria-label': 'Pages of this list' },
+    range,
+    el('label.pager-size', {}, el('span', { text: 'Rows per page' }), size),
+    el('div.pager-steps', {}, buttons[0], buttons[1], where, buttons[2], buttons[3]));
+  return {
+    node,
+    show(p) {
+      now = p;
+      node.classList.toggle('hidden', p.total <= PAGE_SIZES[0]);
+      const text = `${p.from}–${p.to} of ${p.total}`;
+      if (range.textContent !== text) range.textContent = text;
+      where.textContent = `Page ${p.page} of ${p.pages}`;
+      size.value = String(p.page_size);
+      const off = [p.page <= 1, p.page <= 1, p.page >= p.pages, p.page >= p.pages];
+      buttons.forEach((b, i) => { if (off[i]) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled'); });
+    }
+  };
+}
 
 /** '12 Aug 2026', '86%', '7/14 (50%)' and '₹4.2 LPA' sort by value, words by letter. */
 function sortKey(td) {
@@ -67,53 +123,30 @@ function sortKey(td) {
 }
 
 /**
- * Click a heading to sort; long lists get pages. Works on the rows already on
- * the page, so it needs nothing from the view. Skipped for tables whose rows
- * are not plain records, and paging is skipped where rows can be ticked:
- * "select all" must never include rows nobody can see.
+ * Turns headings into sort buttons, and adds the list and direction button
+ * that stand in for them where rows are shown as cards. `can(i)` says which
+ * columns sort. Returns mark(i, direction), which shows the current order.
  */
-function enhanceTable(table) {
-  const body = table.tBodies[0];
-  const rows = body ? [...body.rows] : [];
+export function sortHeads(table, can, sort) {
   const heads = [...table.querySelectorAll('thead th')];
-  if (table.classList.contains('plain') || rows.length < 4) return;
-  if (rows.some(r => r.cells.length !== heads.length)) return;
-
-  let order = rows;
-  let page = 0;
-  const ticked = rows.some(r => r.querySelector('input[type="checkbox"]'));
-  const paged = !ticked && rows.length > PAGE_SIZE + 5;
-  const pages = Math.ceil(rows.length / PAGE_SIZE);
-  let pager = null;
-  const draw = () => {
-    if (!paged) return;
-    rows.forEach(r => r.classList.add('off-page'));
-    order.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).forEach(r => r.classList.remove('off-page'));
-    pager.querySelector('span').textContent = `${page * PAGE_SIZE + 1}–${Math.min(rows.length, (page + 1) * PAGE_SIZE)} of ${rows.length}`;
-    const [prev, next] = pager.querySelectorAll('button');
-    prev.disabled = page === 0;
-    next.disabled = page === pages - 1;
-  };
-  if (paged) {
-    const go = (by) => { page += by; draw(); table.scrollIntoView({ block: 'nearest' }); };
-    pager = el('div.pager', {},
-      el('span.small.muted', { 'aria-live': 'polite' }),
-      el('div.row', { style: { gap: '4px' } },
-        el('button.icon-btn', { type: 'button', 'aria-label': 'Previous page', onclick: () => go(-1) }, icon('chevron-left')),
-        el('button.icon-btn', { type: 'button', 'aria-label': 'Next page', onclick: () => go(1) }, icon('chevron-right'))));
-    // The pager sits under the table, outside its scrolling frame.
-    queueMicrotask(() => (table.closest('.table-wrap') || table).after(pager));
-    draw();
-  }
-
-  // Cards have no headings to click, so they get a list and a direction button.
-  const pick = el('select', { 'aria-label': 'Sort by', onchange: () => sortBy(Number(pick.value), 'ascending') });
+  const pick = el('select', { 'aria-label': 'Sort by', onchange: () => sort(Number(pick.value), 'ascending') });
   const turn = el('button.icon-btn', {
     type: 'button', 'aria-label': 'Reverse the order',
-    onclick: () => pick.value && sortBy(Number(pick.value), heads[pick.value].getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending')
+    onclick: () => pick.value && sort(Number(pick.value), heads[pick.value].getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending')
   }, icon('sort'));
-
-  function sortBy(i, dir) {
+  heads.forEach((th, i) => {
+    const name = th.textContent.trim();
+    if (!name || !can(i, name)) return;
+    pick.append(el('option', { value: String(i), text: name }));
+    const btn = el('button.th-sort', { type: 'button', title: `Sort by ${name.toLowerCase()}` }, ...th.childNodes, icon('sort'));
+    th.append(btn);
+    btn.addEventListener('click', () => sort(i, th.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending'));
+  });
+  if (pick.options.length > 1) {
+    pick.prepend(el('option', { value: '', text: 'As listed', disabled: true, selected: true, hidden: true }));
+    queueMicrotask(() => table.closest('.table-wrap')?.prepend(el('div.card-sort', {}, el('span', { text: 'Sort by' }), pick, turn)));
+  }
+  return (i, dir) => {
     heads.forEach((h, n) => {
       h.removeAttribute('aria-sort');
       h.querySelector('.th-sort .i:last-child')?.replaceWith(icon(n !== i ? 'sort' : dir === 'ascending' ? 'sort-up' : 'sort-down'));
@@ -121,6 +154,51 @@ function enhanceTable(table) {
     heads[i].setAttribute('aria-sort', dir);
     pick.value = String(i);
     turn.replaceChildren(icon(dir === 'ascending' ? 'sort-up' : 'sort-down'));
+  };
+}
+
+/* A list drawn again after an edit keeps its order and page. Kept only while
+   the reader stays on the page. */
+const tableMemory = new Map();
+let memoryOf = location.hash;
+window.addEventListener('hashchange', () => { if (memoryOf !== location.hash) tableMemory.clear(); memoryOf = location.hash; });
+
+/**
+ * Sorting and pages for the rows already here, so a view needs to do nothing.
+ * Skipped for tables whose rows are not plain records, and for those marked
+ * data-remote, which the server sorts and pages (see pagedList). Rows that can
+ * be ticked are not paged here: "select all" must never include unseen rows.
+ */
+function enhanceTable(table) {
+  const body = table.tBodies[0];
+  const rows = body ? [...body.rows] : [];
+  const heads = [...table.querySelectorAll('thead th')];
+  if (table.classList.contains('plain') || 'remote' in table.dataset || rows.length < 4) return;
+  if (rows.some(r => r.cells.length !== heads.length)) return;
+
+  const key = heads.map(h => h.textContent.trim()).join('|');
+  const kept = tableMemory.get(key);
+  const mine = { sort: null, page: 1, count: rows.length };
+  tableMemory.set(key, mine);
+
+  let order = rows;
+  const paged = rows.length > PAGE_SIZES[0] && !rows.some(r => r.querySelector('input[type="checkbox"]'));
+  const go = (page) => { mine.page = page; draw(); table.scrollIntoView({ block: 'nearest' }); };
+  const pager = paged ? pagerBar({ go, resize: () => go(1) }) : null;
+  const draw = () => {
+    if (!paged) return;
+    const size = pageSize();
+    const pages = Math.ceil(rows.length / size);
+    mine.page = Math.min(Math.max(1, mine.page), pages);
+    const from = (mine.page - 1) * size;
+    rows.forEach(r => r.classList.add('off-page'));
+    order.slice(from, from + size).forEach(r => r.classList.remove('off-page'));
+    pager.show({ page: mine.page, pages, total: rows.length, from: from + 1, to: Math.min(rows.length, from + size), page_size: size });
+  };
+
+  const sortBy = (i, dir) => {
+    mine.sort = [i, dir];
+    mark(i, dir);
     const sign = dir === 'ascending' ? 1 : -1;
     order = [...rows].sort((a, b) => {
       const x = sortKey(a.cells[i]);
@@ -130,22 +208,26 @@ function enhanceTable(table) {
       return (typeof x === 'number' ? -1 : 1) * sign;
     });
     body.append(...order);
-    page = 0;
+    mine.page = 1;
     draw();
-  }
+  };
+  const mark = sortHeads(table, (i) => rows.some(r => sortKey(r.cells[i]) !== null), sortBy);
 
-  heads.forEach((th, i) => {
-    const name = th.textContent.trim();
-    if (!name || rows.every(r => sortKey(r.cells[i]) === null)) return;
-    pick.append(el('option', { value: String(i), text: name }));
-    const btn = el('button.th-sort', { type: 'button', title: `Sort by ${name.toLowerCase()}` }, ...th.childNodes, icon('sort'));
-    th.append(btn);
-    btn.addEventListener('click', () => sortBy(i, th.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending'));
+  if (kept?.sort && heads[kept.sort[0]].querySelector('.th-sort')) sortBy(...kept.sort);
+  // One row more or less is an edit; any other change is a new filter.
+  if (kept && Math.abs(kept.count - rows.length) <= 1) mine.page = kept.page;
+  // The pager sits under the table, outside its scrolling frame.
+  if (paged) { queueMicrotask(() => (table.closest('.table-wrap') || table).after(pager.node)); draw(); }
+}
+
+/** A part of the page that did not load, with a button that tries again. */
+export function failed(e, again) {
+  const b = el('button.btn.btn-sm', { type: 'button' }, icon('refresh'), 'Try again');
+  b.addEventListener('click', async () => {
+    b.disabled = true; b.classList.add('is-loading');
+    try { await again(); } finally { b.disabled = false; b.classList.remove('is-loading'); }
   });
-  if (pick.options.length > 1) {
-    pick.prepend(el('option', { value: '', text: 'As listed', disabled: true, selected: true, hidden: true }));
-    queueMicrotask(() => table.closest('.table-wrap')?.prepend(el('div.card-sort', {}, el('span', { text: 'Sort by' }), pick, turn)));
-  }
+  return el('div.notice.notice-error.load-failed', { role: 'alert' }, el('span', { text: errorText(e) }), again && e?.kind !== 'refused' ? b : null);
 }
 
 /* Text inside these tags is content, not a label: never swap glyphs there. */
@@ -207,7 +289,7 @@ export function el(spec, props = {}, ...children) {
   };
   if (label !== null) setLabel(node, label);
   children.forEach(add);
-  if (node.tagName === 'TABLE') { labelCells(node); enhanceTable(node); queueMicrotask(() => fitTable(node)); }
+  if (node.tagName === 'TABLE') { labelCells(node); enhanceTable(node); nameHeads(node); queueMicrotask(() => fitTable(node)); }
   if (node.classList.contains('subnav')) fitTabs(node);
   // An icon on its own needs its name on hover as well as for screen readers.
   if (node.classList.contains('icon-btn') && !node.title && node.hasAttribute('aria-label')) node.title = node.getAttribute('aria-label');
@@ -448,10 +530,12 @@ export function field(label, control, hint) {
   // screen readers announce it.
   const single = /^(INPUT|SELECT|TEXTAREA)$/.test(control?.tagName || '') ? control : null;
   if (single && !single.id) single.id = `f-${++fieldSeq}`;
+  const note = hint ? el('span.hint', { text: hint }) : null;
+  if (note && single) { note.id = `${single.id}-hint`; single.setAttribute('aria-describedby', note.id); }
   return el('div.field', {},
     el('label', { text: label, for: single ? single.id : null }),
     control,
-    hint ? el('span.hint', { text: hint }) : null
+    note
   );
 }
 
@@ -477,7 +561,8 @@ export function fieldErrors(root, errors) {
     if (!message) {
       note?.remove();
       control.removeAttribute('aria-invalid');
-      control.removeAttribute('aria-describedby');
+      const hint = box.querySelector(':scope > .hint[id]');
+      if (hint) control.setAttribute('aria-describedby', hint.id); else control.removeAttribute('aria-describedby');
       return;
     }
     if (!note) {
@@ -486,7 +571,7 @@ export function fieldErrors(root, errors) {
     }
     if (note.textContent !== message) note.textContent = message;
     control.setAttribute('aria-invalid', 'true');
-    control.setAttribute('aria-describedby', note.id);
+    control.setAttribute('aria-describedby', [note.id, box.querySelector(':scope > .hint[id]')?.id].filter(Boolean).join(' '));
   });
 }
 
@@ -537,9 +622,9 @@ export function readForm(root) {
   return out;
 }
 
-export function meter(pct) {
+export function meter(pct, label = 'Completed') {
   const cls = pct < 40 ? 'low' : pct < 75 ? 'mid' : 'high';
-  return el(`div.meter.${cls}`, { role: 'progressbar', 'aria-valuenow': String(Math.round(pct)), 'aria-valuemin': '0', 'aria-valuemax': '100' }, el('span', { style: { width: `${Math.max(pct, 3)}%` } }));
+  return el(`div.meter.${cls}`, { role: 'progressbar', 'aria-label': label, 'aria-valuenow': String(Math.round(pct)), 'aria-valuemin': '0', 'aria-valuemax': '100' }, el('span', { style: { width: `${Math.max(pct, 3)}%` } }));
 }
 
 export function loading(text = 'Loading…') {
@@ -570,7 +655,7 @@ export function profileHero({ face, name, sub, tags = [], facts = [], actions = 
 /** Icon for a notification, taken from the page it links to. */
 export function noteIcon(n) {
   const link = n.link || '';
-  return [[/soft-skills/, 'chat'], [/academy/, 'cap'], [/coding/, 'code'], [/assessments/, 'clipboard'], [/mock-interviews/, 'mic'], [/projects/, 'rocket'], [/announcements/, 'megaphone'],
+  return [[/#\/connect\/messages/, 'chat'], [/#\/connect\/projects/, 'rocket'], [/#\/connect\/manage/, 'shield'], [/#\/connect\/people/, 'user-plus'], [/#\/connect/, 'share'], [/#\/events/, 'calendar'], [/soft-skills/, 'chat'], [/academy/, 'cap'], [/coding/, 'code'], [/assessments/, 'clipboard'], [/mock-interviews/, 'mic'], [/projects/, 'rocket'], [/announcements/, 'megaphone'],
     [/helpdesk/, 'headset'], [/applications/, 'send'], [/admin\/users/, 'users'], [/career/, 'compass'], [/profile/, 'user'], [/drives/, 'briefcase']]
     .find(([path]) => path.test(link))?.[1] || 'bell';
 }
@@ -607,6 +692,26 @@ export function sectionTitle(title, hint, action) {
     el('div', {}, el('h2', { text: title }), hint ? el('p', { text: hint }) : null),
     action || null
   );
+}
+
+/**
+ * Keeps the heading outline whole for screen readers without changing how any
+ * heading looks: a page without a title gets a hidden one, and a level that was
+ * skipped (h1 then h3) is announced as the next level down.
+ */
+export function outline(main, title) {
+  if (!main) return;
+  const own = main.querySelector('h1.page-name');
+  const others = [...main.querySelectorAll('h1')].filter(h => h !== own);
+  if (others.length) own?.remove();
+  else if (!own && !main.querySelector('.loading, .skel')) main.prepend(el('h1.sr-only.page-name', { text: title }));
+  const open = [];
+  for (const h of main.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+    const tag = Number(h.tagName[1]);
+    while (open.length && open[open.length - 1] >= tag) open.pop();
+    open.push(tag);
+    if (open.length < tag) h.setAttribute('aria-level', String(open.length)); else h.removeAttribute('aria-level');
+  }
 }
 
 /** Compact navigation row: icon, title, supporting line, optional value. */

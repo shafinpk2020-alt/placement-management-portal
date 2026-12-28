@@ -40,24 +40,30 @@ const id = {
   comp: one("SELECT id FROM coding_competitions WHERE status = 'live'"), problem: one("SELECT id FROM coding_questions WHERE status = 'published'"),
   project: one('SELECT id FROM student_projects WHERE student_id = ?', stu), test: one('SELECT id FROM assessments ORDER BY id'),
   course: one("SELECT id FROM courses WHERE code = 'PY101'"), lesson: one('SELECT id FROM course_lessons ORDER BY id'),
+  event: one("SELECT id FROM events WHERE status = 'completed'"), session: one('SELECT id FROM event_sessions WHERE event_id = (SELECT id FROM events WHERE title = ?)', 'QA Two-day Workshop'), ownEvent: one('SELECT id FROM events WHERE company_id IS NOT NULL'), openEvent: one("SELECT id FROM events WHERE status = 'published' ORDER BY id"),
   soft: one('SELECT id FROM ss_courses ORDER BY id'), ticket: one('SELECT id FROM support_tickets ORDER BY id'),
   mock: one("SELECT id FROM mock_interviews WHERE status = 'completed' ORDER BY id"), result: one('SELECT id FROM assessment_results WHERE student_id = ? ORDER BY id', stu)
 };
 const staff = ['/cms/career', '/cms/assessments', `/cms/assessments/${id.test}`, '/cms/questions', '/cms/reports', `/cms/reports/${id.test}`, '/cms/coding', '/cms/projects', '/cms/visibility', '/cms/mock-interviews',
   '/admin/recommendations', '/cms/academy', '/cms/academy/courses', `/cms/academy/courses/${id.course}`, '/cms/academy/enrollments', '/cms/academy/assessments', '/cms/academy/evaluation', '/cms/academy/certificates', '/cms/academy/reports',
   '/cms/soft-skills', id.soft && `/cms/soft-skills/courses/${id.soft}`, `/cms/soft-skills/students/${stu}`, '/helpdesk-manage', id.ticket && `/helpdesk/${id.ticket}`];
+// The Events Center has pages with content only after qa/events.test.js has run on the copy.
+const runs = (e) => ['/events', '/events/manage', '/events/analytics', '/events/new', ...(e ? ['', '?tab=registrations', '?tab=attendance', '?tab=certificates', '?tab=materials', '?tab=messages', '?tab=feedback', '?tab=history', '/edit'].map(t => `/events/manage/${e}${t}`) : [])];
 const PAGES = {
-  public: ['/login', '/register', '/officer/login'],
-  student1: ['/', '/drives', `/drives/${id.drive}`, '/recommendations', '/applications', id.app && `/applications/${id.app}`, '/profile', '/career', '/career/resume', '/career/resources', '/career/links', '/career/interviews', '/career/roadmaps',
+  public: ['/login', '/register', '/officer/login', '/about', '/help', '/faqs', '/contact', '/terms', '/privacy', '/cookies', '/accessibility', '/verify'],
+  student1: ['/', '/drives', `/drives/${id.drive}`, '/recommendations', '/applications', id.app && `/applications/${id.app}`, '/profile', '/career', '/career/resume', '/career/resume-analysis', '/recommendations?tab=skills', '/career/resources', '/career/links', '/career/interviews', '/career/roadmaps',
     '/mock-interviews', '/mock-interviews/history', '/mock-interviews/roadmap', id.mock && `/mock-interviews/report/${id.mock}`, '/assessments', '/assessments/history', `/assessments/${id.test}`, id.result && `/assessments/results/${id.result}`],
-  student2: ['/coding', `/coding/problems/${id.problem}`, '/coding/competitions', `/coding/competitions/${id.comp}`, '/coding/leaderboard', '/coding/history', '/projects', '/projects/new', id.project && `/projects/${id.project}`, '/announcements', '/notifications', '/helpdesk',
+  student2: ['/events', '/events/browse', '/events/c/workshops', id.openEvent && `/events/${id.openEvent}`, id.event && `/events/${id.event}`, '/events/registrations', '/events/activities', '/events/certificates', '/events/checkin',
+    '/coding', `/coding/problems/${id.problem}`, '/coding/competitions', `/coding/competitions/${id.comp}`, '/coding/leaderboard', '/coding/history', '/projects', '/projects/new', id.project && `/projects/${id.project}`, '/announcements', '/notifications', '/helpdesk',
     '/academy', '/academy/courses', `/academy/courses/${id.course}`, id.lesson && `/academy/learn/${id.lesson}`, '/academy/my-learning', '/academy/assignments', '/academy/exams', '/academy/certificates',
     '/soft-skills', '/soft-skills/speaking', '/soft-skills/interview', '/soft-skills/discussion', '/soft-skills/public-speaking', '/soft-skills/evaluator', '/soft-skills/trainer', '/soft-skills/academy', id.soft && `/soft-skills/academy/${id.soft}`, '/soft-skills/challenges', '/soft-skills/roadmap', '/soft-skills/readiness', '/soft-skills/progress'],
-  recruiter: ['/', '/recruiter/new', '/recruiter/drives', '/recruiter/applicants', `/recruiter/drives/${id.drive}`, `/recruiter/drives/${id.drive}/edit`, `/recruiter/drives/${id.drive}/applicants`, `/recruiter/drives/${id.drive}/matches`, '/recruiter/matches', '/recruiter/talent', '/recruiter/talent?tab=projects', '/recruiter/talent?tab=coding', `/recruiter/talent/${stu}`, id.project && `/recruiter/projects/${id.project}`, '/company', '/profile', '/coding/leaderboard'],
-  officer: ['/', ...staff, '/profile'],
-  admin: ['/', '/admin/drives', '/drives', '/admin/users', '/admin/analytics', '/admin/announcements', '/admin/career-assessment', '/account', '/recruiter/talent', ...staff]
+  recruiter: ['/', '/recruiter/new', '/recruiter/drives', '/recruiter/applicants', `/recruiter/drives/${id.drive}`, `/recruiter/drives/${id.drive}/edit`, `/recruiter/drives/${id.drive}/applicants`, `/recruiter/drives/${id.drive}/matches`, '/recruiter/matches', '/recruiter/talent', '/recruiter/talent?tab=projects', '/recruiter/talent?tab=coding', `/recruiter/talent/${stu}`, id.project && `/recruiter/projects/${id.project}`, '/company', '/profile', '/coding/leaderboard', ...runs(id.ownEvent)],
+  officer: ['/', ...staff, '/profile', '/events', '/events/certificates', id.event && `/events/manage/${id.event}?tab=certificates`],
+  admin: ['/', '/admin/ai', '/admin/drives', '/drives', '/admin/users', '/admin/analytics', '/admin/announcements', '/admin/career-assessment', '/account', '/recruiter/talent', ...runs(id.event), '/events/approvals', '/events/categories', '/events/certificates', id.session && `/events/manage/${id.event}/screen/${id.session}`, ...staff]
 };
-const EMAIL = { student1: 'student1@meskc.ac.in', student2: 'student1@meskc.ac.in', recruiter: 'hr@prodevinfo.com', officer: 'cao@meskc.ac.in', admin: 'placement@meskc.ac.in' };
+// MESKC CONNECT: the same list as the accessibility check.
+{ const all = require('./pages')(db); PAGES.student21 = all.student21; PAGES.admin.push(...all.admin.filter(p => /^\/connect/.test(p || ''))); }
+const EMAIL = { student21: 'student21@meskc.ac.in', student1: 'student1@meskc.ac.in', student2: 'student1@meskc.ac.in', recruiter: 'hr@prodevinfo.com', officer: 'cao@meskc.ac.in', admin: 'placement@meskc.ac.in' };
 
 /* Runs inside the page. */
 function measure(phone) {

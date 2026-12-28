@@ -4,6 +4,7 @@ import {
   stat, emptyState, meter, date, dateTime, relative, loading, icon, glyphIcon, linkRow, sectionHead
 } from '../ui.js';
 import { navigate } from '../router.js';
+import { tryLater } from '../connection.js';
 import { is } from '../store.js';
 
 function scoreTier(score) {
@@ -332,6 +333,8 @@ export async function mockInterviewHubView({ query }) {
 
   function renderLauncher() {
     modeStdBtn.classList.toggle('active', mode === 'standard');
+    modeStdBtn.setAttribute('aria-pressed', String(mode === 'standard'));
+    modeCompBtn.setAttribute('aria-pressed', String(mode !== 'standard'));
     modeCompBtn.classList.toggle('active', mode === 'company');
 
     const diffSel = select('difficulty', opts.difficulties, selectedDiff, {
@@ -665,10 +668,16 @@ export async function mockInterviewRoomView({ params }) {
     if (remainingSec <= 0) {
       cleanup();
       toast('Time is up — finalizing your interview report.');
-      try {
-        await api.post(`/mock-interviews/${params.id}/finish`, { timed_out: true });
-      } catch { /* ignore */ }
-      navigate(`/mock-interviews/report/${params.id}`);
+      const finish = async () => {
+        if (!timerNode.isConnected) return;
+        try {
+          await api.post(`/mock-interviews/${params.id}/finish`, { timed_out: true });
+        } catch (e) {
+          if (e.unanswered) { setLabel(timerNode, 'Time is up. Waiting for the connection…'); tryLater(e, finish); return; }
+        }
+        navigate(`/mock-interviews/report/${params.id}`);
+      };
+      finish();
     }
   }, 1000);
   setLabel(timerNode, `⏱ ${formatTime(remainingSec)}`);
@@ -802,6 +811,8 @@ export async function mockInterviewRoomView({ params }) {
       voicePanel.classList.toggle('hidden', answerMode !== 'voice');
       textTabBtn.classList.toggle('active', answerMode === 'text');
       voiceTabBtn.classList.toggle('active', answerMode === 'voice');
+      textTabBtn.setAttribute('aria-pressed', String(answerMode === 'text'));
+      voiceTabBtn.setAttribute('aria-pressed', String(answerMode === 'voice'));
       if (!SpeechRec) {
         recordBtn.disabled = true;
         micStatus.textContent = 'Web Speech API is unavailable in this browser. Please type or paste your answer below.';

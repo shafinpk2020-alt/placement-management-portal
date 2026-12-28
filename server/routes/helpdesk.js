@@ -9,6 +9,7 @@ const { helpdeskAttachmentUpload, HELPDESK_DIR } = require('../middleware/upload
 const { notify, notifyRole, notifyMany } = require('../utils/notify');
 const { logActivity } = require('../utils/activity');
 const { PdfBuilder } = require('../utils/export');
+const { readPage, orderBy, paging } = require('../utils/paginate');
 
 const router = express.Router();
 
@@ -538,8 +539,20 @@ router.get('/attachments/:attachmentId', (req, res) => {
 /* ==========================================================================
    Admin & Placement Officer Help Desk Management Endpoints
    ========================================================================== */
+const PRIORITY_ORDER = "CASE t.priority WHEN 'Urgent' THEN 1 WHEN 'High' THEN 2 WHEN 'Medium' THEN 3 ELSE 4 END";
+const STATUS_ORDER = "CASE t.status WHEN 'Open' THEN 1 WHEN 'In Progress' THEN 2 WHEN 'Pending' THEN 3 WHEN 'Resolved' THEN 4 ELSE 5 END";
+const TICKET_SORTS = {
+  code: 't.id', subject: 't.subject COLLATE NOCASE', student: 'stu.name COLLATE NOCASE', priority: PRIORITY_ORDER,
+  status: STATUS_ORDER, assigned: 'asn.name COLLATE NOCASE', updated: 't.updated_at'
+};
 router.get('/manage/tickets', requirePermission('manage_helpdesk'), (req, res) => {
+  const p = readPage(req.query, TICKET_SORTS);
   const { whereSql, params } = buildFilteredTicketQuery(req.query || {});
+  const cut = p
+    ? paging(p, db.prepare(`SELECT COUNT(*) c FROM support_tickets t JOIN users stu ON stu.id = t.student_id
+        LEFT JOIN students s ON s.user_id = t.student_id LEFT JOIN users asn ON asn.id = t.assigned_to
+        LEFT JOIN drives d ON d.id = t.related_drive_id LEFT JOIN companies comp ON comp.id = d.company_id ${whereSql}`).get(...params).c)
+    : { limit: 300, offset: 0 };
 
   const tickets = db.prepare(`
     SELECT t.*,
@@ -558,12 +571,9 @@ router.get('/manage/tickets', requirePermission('manage_helpdesk'), (req, res) =
     LEFT JOIN companies comp ON comp.id = d.company_id
     LEFT JOIN support_ticket_feedback f ON f.ticket_id = t.id
     ${whereSql}
-    ORDER BY
-      CASE t.status WHEN 'Open' THEN 1 WHEN 'In Progress' THEN 2 WHEN 'Pending' THEN 3 WHEN 'Resolved' THEN 4 ELSE 5 END,
-      CASE t.priority WHEN 'Urgent' THEN 1 WHEN 'High' THEN 2 WHEN 'Medium' THEN 3 ELSE 4 END,
-      t.updated_at DESC
-    LIMIT 300
-  `).all(...params);
+    ORDER BY ${orderBy(p, TICKET_SORTS, `${STATUS_ORDER}, ${PRIORITY_ORDER}, t.updated_at DESC, t.id DESC`)}
+    LIMIT ? OFFSET ?
+  `).all(...params, cut.limit, cut.offset);
 
   const staff = db.prepare(`
     SELECT u.id, u.name, u.email, u.role, COALESCE(o.designation, 'Placement Cell Admin') AS designation
@@ -576,6 +586,7 @@ router.get('/manage/tickets', requirePermission('manage_helpdesk'), (req, res) =
 
   res.json({
     tickets,
+    paging: cut.info,
     stats: getTicketStats(),
     staff
   });

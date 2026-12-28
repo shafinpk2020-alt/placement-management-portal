@@ -93,7 +93,7 @@
   .modal { max-height: 100vh; max-height: 100dvh; }
   .modal-head { padding-block: 10px; }
   .modal-foot { padding-block: 9px; }
-  .menu-slim .sidebar:not(.open) .nav a { min-height: 40px; padding-block: 6px; }
+  .menu-slim .sidebar:not(.open) .nav :is(a, .nav-head) { min-height: 40px; padding-block: 6px; }
 }
 
 /* 4 ------------------------------------------------ Fingers and iPhones */

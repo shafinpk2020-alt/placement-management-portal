@@ -4,6 +4,7 @@ import {
   stat, emptyState, dateTime, relative, loading
 } from '../ui.js';
 import { person } from '../photo.js';
+import { pagedList } from '../components/paged_list.js';
 
 function scoreTier(score) {
   const n = Number(score || 0);
@@ -115,25 +116,28 @@ export async function cmsMockInterviewsView({ query }) {
   async function renderReportsTab() {
     const qBox = input('q', { type: 'search', placeholder: 'Search student, roll no, role…', style: { minWidth: '220px' } });
     const diffSel = select('difficulty', [['', 'All difficulties'], 'Beginner', 'Intermediate', 'Advanced'], '');
+    const noteHost = el('div');
     const tableHost = el('div');
 
-    async function run() {
-      tableHost.replaceChildren(loading());
+    const address = () => {
       const p = new URLSearchParams();
       if (qBox.value.trim()) p.set('q', qBox.value.trim());
       if (diffSel.value) p.set('difficulty', diffSel.value);
-      const res = await api.get(`/mock-interviews/admin/reports?${p}`);
-
-      tableHost.replaceChildren(
+      return `/mock-interviews/admin/reports?${p}`;
+    };
+    const { load: run } = pagedList(tableHost, {
+      address, rows: 'reports',
+      sorts: { Student: 'student', Department: 'department', 'Category and role': 'role', Overall: 'overall', 'Tech / Comm / PS': 'scores', Completed: 'completed' },
+      empty: () => emptyState('📊', 'No completed interview reports match', 'Completed student mock interviews will appear here.'),
+      after: (res) => noteHost.replaceChildren(
         el('div.notice.notice-info', { style: { marginBottom: '14px' } },
           res.allow_staff_answer_review
             ? 'Authorized answer review is enabled in settings. Opening a report logs staff access.'
             : 'Privacy mode active: student individual answers are hidden. Only summary scores and topic metrics are shown.'
-        ),
-        res.reports.length
-          ? el('div.table-wrap', {}, el('table', {},
+        )),
+      draw: (reports, _, table) => el('div.table-wrap', {}, el('table', table,
             el('thead', {}, el('tr', {}, ['Student', 'Department', 'Category and role', 'Overall', 'Tech / Comm / PS', 'Completed', ''].map(h => el('th', { text: h })))),
-            el('tbody', {}, res.reports.map(r => el('tr', {},
+            el('tbody', {}, reports.map(r => el('tr', {},
               el('td', {}, person(r.student_id, r.student_name,
                 el('div.name', { text: r.student_name }),
                 el('div.tiny.mono.muted', { text: r.roll_no || '—' })
@@ -151,9 +155,7 @@ export async function cmsMockInterviewsView({ query }) {
               )
             )))
           ))
-          : emptyState('📊', 'No completed interview reports match', 'Completed student mock interviews will appear here.')
-      );
-    }
+    });
 
     let timer;
     qBox.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
@@ -162,6 +164,7 @@ export async function cmsMockInterviewsView({ query }) {
 
     bodyHost.replaceChildren(
       el('div.filters', { style: { marginBottom: '16px' } }, qBox, diffSel),
+      noteHost,
       tableHost
     );
   }
@@ -244,26 +247,20 @@ export async function cmsMockInterviewsView({ query }) {
   }
 
   async function renderQuestionsTab() {
-    const [{ categories }, qRes] = await Promise.all([
-      api.get('/mock-interviews/admin/categories'),
-      api.get('/mock-interviews/admin/questions')
-    ]);
-    let allQuestions = qRes.questions;
+    const { categories } = await api.get('/mock-interviews/admin/categories');
 
     const catFilter = select('cat', [['', 'All categories'], ...categories.map(c => [c.id, c.name])], '');
     const diffFilter = select('diff', [['', 'All difficulties'], 'Beginner', 'Intermediate', 'Advanced'], '');
     const qFilter = input('q', { type: 'search', placeholder: 'Search question or topic…', style: { minWidth: '210px' } });
     const listHost = el('div');
 
-    async function reloadQuestions() {
+    const address = () => {
       const p = new URLSearchParams();
       if (catFilter.value) p.set('category_id', catFilter.value);
       if (diffFilter.value) p.set('difficulty', diffFilter.value);
       if (qFilter.value.trim()) p.set('q', qFilter.value.trim());
-      const res = await api.get(`/mock-interviews/admin/questions?${p}`);
-      allQuestions = res.questions;
-      drawQuestions();
-    }
+      return `/mock-interviews/admin/questions?${p}`;
+    };
 
     function openQModal(existing) {
       const q = existing || {};
@@ -323,7 +320,7 @@ export async function cmsMockInterviewsView({ query }) {
                   ? await api.put(`/mock-interviews/admin/questions/${existing.id}`, payload)
                   : await api.post('/mock-interviews/admin/questions', payload);
                 toast(res.message);
-                reloadQuestions();
+                questions.refresh();
               } catch (e) { toast(e.message, 'error'); return false; }
             }
           }
@@ -331,10 +328,10 @@ export async function cmsMockInterviewsView({ query }) {
       });
     }
 
-    function drawQuestions() {
-      listHost.replaceChildren(
-        allQuestions.length
-          ? el('div.stack', {}, allQuestions.map(q => el('div.card.card-tight', {},
+    const questions = pagedList(listHost, {
+      address, rows: 'questions',
+      empty: () => emptyState('❓', 'No bank questions match', 'Add questions or clear filters.'),
+      draw: (list) => el('div.stack', {}, list.map(q => el('div.card.card-tight', {},
             el('div.row.between.wrap', { style: { marginBottom: '6px' } },
               el('div.row.wrap', { style: { gap: '6px' } },
                 el('span.badge.badge-ink', { text: q.category_name }),
@@ -355,7 +352,7 @@ export async function cmsMockInterviewsView({ query }) {
                     onConfirm: async () => {
                       await api.del(`/mock-interviews/admin/questions/${q.id}`);
                       toast('Question deleted.');
-                      reloadQuestions();
+                      questions.refresh();
                     }
                   })
                 })
@@ -366,14 +363,12 @@ export async function cmsMockInterviewsView({ query }) {
               ? el('div.tiny.muted', { text: `Key points: ${q.expected_points.join(' · ')}` })
               : null
           )))
-          : emptyState('❓', 'No bank questions match', 'Add questions or clear filters.')
-      );
-    }
+    });
 
     let timer;
-    qFilter.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(reloadQuestions, 250); });
-    [catFilter, diffFilter].forEach(n => n.addEventListener('change', reloadQuestions));
-    drawQuestions();
+    qFilter.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(questions.load, 250); });
+    [catFilter, diffFilter].forEach(n => n.addEventListener('change', questions.load));
+    questions.load();
 
     bodyHost.replaceChildren(
       el('div.row.between.wrap', { style: { marginBottom: '12px' } },
@@ -423,9 +418,7 @@ export async function cmsMockInterviewsView({ query }) {
             el('p.small.muted', { style: { margin: '2px 0 0' }, text: 'Control session defaults, AI backend usage, voice/skip options, and student answer privacy.' })
           ),
           el('span.badge', {
-            text: settings.ai_api_configured
-              ? `🤖 Backend AI key configured (${settings.ai_provider} · ${settings.ai_model})`
-              : '🧠 Hybrid local engine active (no API key in .env)'
+            text: settings.ai_api_configured ? `AI service: ${settings.ai_provider} · ${settings.ai_model}` : 'Built-in questions and scoring'
           })
         ),
 

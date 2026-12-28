@@ -25,13 +25,24 @@ const explorerRoutes = require('./routes/explorer');
 const recommendationRoutes = require('./routes/recommendations');
 const mockInterviewRoutes = require('./routes/mockInterviews');
 const careerbotRoutes = require('./routes/careerbot');
+const aiRoutes = require('./routes/ai');
+const resumeAnalysisRoutes = require('./routes/resumeAnalysis');
 const helpdeskRoutes = require('./routes/helpdesk');
 const insightRoutes = require('./routes/insights');
+const reportRoutes = require('./routes/reports');
 const photoRoutes = require('./routes/photos');
 const companyMediaRoutes = require('./routes/companyMedia');
 const companyImages = require('./utils/companyImages');
 const softSkillsManageRoutes = require('./routes/softSkillsManage');
 const softSkillsRoutes = require('./routes/softSkills');
+const eventsManageRoutes = require('./routes/eventsManage');
+const eventRoutes = require('./routes/events');
+const eventFiles = require('./utils/eventFiles');
+const communityManageRoutes = require('./routes/communityManage');
+const communityProjectRoutes = require('./routes/communityProjects');
+const communityChatRoutes = require('./routes/communityChat');
+const communityRoutes = require('./routes/community');
+const { startRealtime, stopRealtime } = require('./realtime');
 const { ensureSoftSkillsSeeded } = require('./seed_soft_skills');
 const { ensureMockInterviewSeeded } = require('./seed_mock_interviews');
 const { ensureMockInterviewSet2Seeded } = require('./seed_mock_interviews_2');
@@ -66,7 +77,9 @@ ensureCareerLibrarySeeded(); // adds the starter interview guides and career art
 ensureSoftSkillsSeeded(); // adds the Soft Skills Center's starter courses, questions and prompts once, in the same way
 require('./utils/driveLifecycle').startDriveLifecycle(); // close drives past their deadline (BUG-020)
 require('./utils/competitionLifecycle').startCompetitionLifecycle(); // open and close coding competitions on time
-require('./utils/reminders').startReminders(); // deadline, interview and offer reminders
+require('./utils/events').startEventLifecycle(); // mark finished events as completed
+require('./utils/reminders').startReminders(); // deadline, interview, offer and event reminders
+require('./utils/community/files').sweep(); // community files that were added but never posted
 
 const app = express();
 
@@ -149,8 +162,11 @@ app.use('/api/explorer', explorerRoutes);
 app.use('/api/recommendations', recommendationRoutes);
 app.use('/api/mock-interviews', mockInterviewRoutes);
 app.use('/api/careerbot', careerbotRoutes);
+app.use('/api/ai', aiRoutes);
+app.use('/api/resume-analysis', resumeAnalysisRoutes);
 app.use('/api/helpdesk', helpdeskRoutes);
 app.use('/api/insights', insightRoutes);
+app.use('/api/reports', reportRoutes);
 app.use('/api/photos', photoRoutes);
 // Skill Academy: the officer/admin CMS is mounted first so /api/academy/manage
 // never falls through to the student router.
@@ -159,10 +175,19 @@ app.use('/api/academy', academyRoutes);
 // Soft Skills Center: staff routes first, for the same reason.
 app.use('/api/soft-skills/manage', softSkillsManageRoutes);
 app.use('/api/soft-skills', softSkillsRoutes);
+// Career Development & Events Center: staff and recruiter routes first, for the same reason.
+app.use('/api/events/manage', eventsManageRoutes);
+app.use('/api/events', eventRoutes);
+// MESKC CONNECT, the student community: the special routers first, for the same reason.
+app.use('/api/community/manage', communityManageRoutes);
+app.use('/api/community/projects', communityProjectRoutes);
+app.use('/api/community/chat', communityChatRoutes);
+app.use('/api/community', communityRoutes);
 
 // Logos and cover images. An <img> cannot send a sign-in token, and these are
 // public material, so they are open like the rest of the static files.
 app.use(companyImages.URL_BASE, companyImages.serveImages);
+app.use(eventFiles.BANNER_URL, eventFiles.serveBanners);
 
 // --- Static SPA -----------------------------------------------------
 app.use(require('./utils/staticCompression').compressedStatic(path.join(ROOT, 'public'))); // BUG-031
@@ -189,6 +214,7 @@ const server = app.listen(PORT, () => {
   console.log(`  ${COLLEGE.name}, ${COLLEGE.place}`);
   console.log(`  Running at http://localhost:${PORT}\n`);
 });
+startRealtime(server); // MESKC CONNECT messages and online status, on the same port
 
 // A stray rejected promise outside a request is logged, not fatal: one bad
 // background task must not take the portal down for every user.
@@ -197,6 +223,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 process.on('SIGINT', () => {
+  stopRealtime();
   server.close(() => { db.close(); process.exit(0); });
 });
 

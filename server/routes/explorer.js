@@ -5,6 +5,7 @@ const { requireAuth, requireRole, requirePermission } = require('../middleware/a
 const { notify } = require('../utils/notify');
 const { logActivity } = require('../utils/activity');
 const { hydrateProjects } = require('./projects');
+const { readPage, orderBy, paging, slicePage } = require('../utils/paginate');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -14,6 +15,8 @@ const isStaff = (u) => u && (u.role === 'admin' || u.role === 'officer');
 function parseJson(raw, fallback) {
   try { return JSON.parse(raw); } catch { return fallback; }
 }
+
+const { verifiedSkills } = require('../utils/events');
 
 function getOrCreateVisibility(studentId) {
   db.prepare('INSERT OR IGNORE INTO student_profile_visibility (student_id, show_to_recruiters, allow_resume_download, allow_contact_enquiry, officer_approved) VALUES (?, 0, 0, 0, 0)').run(studentId); // private by default (BUG-038)
@@ -88,7 +91,13 @@ router.put('/visibility/me', requireRole('student'), (req, res) => {
 /* ==========================================================================
    Officer / Admin Student Visibility Governance
    ========================================================================== */
+const VISIBILITY_SORTS = {
+  student: 'u.name COLLATE NOCASE', department: 's.department COLLATE NOCASE', coding: 'COALESCE(lb.total_score, 0)',
+  projects: "(SELECT COUNT(*) FROM student_projects sp WHERE sp.student_id = u.id AND sp.verification_status = 'Approved')",
+  consent: 'COALESCE(v.show_to_recruiters, 0)', approval: 'COALESCE(v.officer_approved, 0)'
+};
 router.get('/visibility/students', requirePermission('manage_student_visibility'), (req, res) => {
+  const p = readPage(req.query, VISIBILITY_SORTS);
   const where = ["u.role = 'student'"];
   const params = [];
   if (req.query.department) { where.push('s.department = ?'); params.push(req.query.department); }
@@ -98,6 +107,9 @@ router.get('/visibility/students', requirePermission('manage_student_visibility'
     params.push(like, like, like);
   }
 
+  const cut = p
+    ? paging(p, db.prepare(`SELECT COUNT(*) c FROM users u JOIN students s ON s.user_id = u.id WHERE ${where.join(' AND ')}`).get(...params).c)
+    : { limit: 250, offset: 0 };
   const rows = db.prepare(`
     SELECT u.id AS student_id, u.name, u.email, u.status,
            s.roll_no, s.department, s.programme, s.batch_year, s.cgpa,
@@ -118,11 +130,11 @@ router.get('/visibility/students', requirePermission('manage_student_visibility'
     LEFT JOIN student_profile_visibility v ON v.student_id = u.id
     LEFT JOIN coding_leaderboard lb ON lb.scope_key = 'global' AND lb.student_id = u.id
     WHERE ${where.join(' AND ')}
-    ORDER BY u.name ASC
-    LIMIT 250
-  `).all(...params);
+    ORDER BY ${orderBy(p, VISIBILITY_SORTS, 'u.name ASC, u.id', 'u.name, u.id')}
+    LIMIT ? OFFSET ?
+  `).all(...params, cut.limit, cut.offset);
 
-  res.json({ students: rows });
+  res.json({ students: rows, paging: cut.info });
 });
 
 router.patch('/visibility/students/:studentId', requirePermission('manage_student_visibility'), (req, res) => {
@@ -182,6 +194,10 @@ router.get('/students', requireRole('recruiter', 'admin', 'officer'), (req, res)
     q, department, skill, language, project_category, tech_stack,
     coding_perf, project_status, certification, shortlisted_only
   } = req.query;
+  const p = readPage(req.query);
+  // These filters need the projects and certificates of every match, so the
+  // page is cut out afterwards. Without them the database does it.
+  const filtersLater = Boolean(language || project_category || tech_stack || coding_perf || certification || project_status === 'has_approved');
 
   const isRec = req.user.role === 'recruiter';
   const where = ["u.role = 'student'", "u.status = 'active'"];
@@ -210,6 +226,11 @@ router.get('/students', requireRole('recruiter', 'admin', 'officer'), (req, res)
     params.push(req.user.id);
   }
 
+  let cut = p
+    ? filtersLater ? { limit: -1, offset: 0 }
+      : paging(p, db.prepare(`SELECT COUNT(*) c FROM users u JOIN students s ON s.user_id = u.id
+          LEFT JOIN student_profile_visibility v ON v.student_id = u.id WHERE ${where.join(' AND ')}`).get(...params).c)
+    : { limit: 250, offset: 0 };
   const rows = db.prepare(`
     SELECT u.id, u.name, u.email, u.phone,
            s.roll_no, s.department, s.programme, s.batch_year, s.cgpa,
@@ -231,9 +252,9 @@ router.get('/students', requireRole('recruiter', 'admin', 'officer'), (req, res)
     LEFT JOIN coding_leaderboard lb ON lb.scope_key = 'global' AND lb.student_id = u.id
     LEFT JOIN recruiter_shortlists rs ON rs.recruiter_id = ? AND rs.student_id = u.id
     WHERE ${where.join(' AND ')}
-    ORDER BY COALESCE(lb.total_score, 0) DESC, s.cgpa DESC, u.name ASC
-    LIMIT 250
-  `).all(req.user.id, ...params);
+    ORDER BY COALESCE(lb.total_score, 0) DESC, s.cgpa DESC, u.name ASC, u.id
+    LIMIT ? OFFSET ?
+  `).all(req.user.id, ...params, cut.limit, cut.offset);
 
   const studentIds = rows.map(r => r.id);
   let projectsByStudent = new Map();
@@ -358,8 +379,13 @@ router.get('/students', requireRole('recruiter', 'admin', 'officer'), (req, res)
   if (project_status === 'has_approved') {
     profiles = profiles.filter(p => p.projects.length > 0);
   }
+  if (p && filtersLater) {
+    const page = slicePage(p, profiles);
+    profiles = page.rows;
+    cut = { info: page.info };
+  }
 
-  res.json({ students: profiles });
+  res.json({ students: profiles, paging: cut.info });
 });
 
 /* ==========================================================================
@@ -440,6 +466,10 @@ router.get('/students/:studentId', requireRole('recruiter', 'admin', 'officer'),
 
   const certifications = canCerts ? collectCertifications(sid, r.certifications) : [];
   const academyCertificates = canCerts ? (academyCertificatesFor([sid]).get(sid) || []) : [];
+  // What Events Center attendance confirmed, under the same "show certifications" setting.
+  const eventCertificates = canCerts ? db.prepare("SELECT certificate_code, event_title, category_name, issue_date FROM event_certificates WHERE student_id = ? AND status = 'issued' ORDER BY issue_date DESC, id DESC").all(sid)
+    .map(c => ({ ...c, verify_path: `/verify/${c.certificate_code}` })) : [];
+  const eventSkills = canCerts ? verifiedSkills(sid).map(k => k.skill) : [];
   const allLanguages = [...new Set([
     ...(coding?.languages_used || []),
     ...projects.flatMap(p => p.languages || [])
@@ -484,6 +514,8 @@ router.get('/students/:studentId', requireRole('recruiter', 'admin', 'officer'),
       projects,
       certifications,
       academy_certificates: academyCertificates,
+      event_certificates: eventCertificates,
+      verified_skills: eventSkills,
       shortlist
     }
   });
@@ -494,6 +526,7 @@ router.get('/students/:studentId', requireRole('recruiter', 'admin', 'officer'),
    ========================================================================== */
 router.get('/projects', requireRole('recruiter', 'admin', 'officer'), (req, res) => {
   const { q, category, tech_stack, language, department } = req.query;
+  const p = readPage(req.query);
   const isRec = req.user.role === 'recruiter';
 
   const where = ["u.status = 'active'"];
@@ -527,6 +560,10 @@ router.get('/projects', requireRole('recruiter', 'admin', 'officer'), (req, res)
     params.push(`%${tech_stack}%`);
   }
 
+  const cut = p
+    ? paging(p, db.prepare(`SELECT COUNT(*) c FROM student_projects p JOIN users u ON u.id = p.student_id JOIN students s ON s.user_id = p.student_id
+        LEFT JOIN student_profile_visibility v ON v.student_id = p.student_id WHERE ${where.join(' AND ')}`).get(...params).c)
+    : { limit: 200, offset: 0 };
   const rows = db.prepare(`
     SELECT p.*, u.name AS student_name, s.roll_no, s.department, s.programme, s.batch_year, s.cgpa
     FROM student_projects p
@@ -534,17 +571,21 @@ router.get('/projects', requireRole('recruiter', 'admin', 'officer'), (req, res)
     JOIN students s ON s.user_id = p.student_id
     LEFT JOIN student_profile_visibility v ON v.student_id = p.student_id
     WHERE ${where.join(' AND ')}
-    ORDER BY p.is_featured DESC, p.verified_at DESC, p.updated_at DESC
-    LIMIT 200
-  `).all(...params);
+    ORDER BY p.is_featured DESC, p.verified_at DESC, p.updated_at DESC, p.id
+    LIMIT ? OFFSET ?
+  `).all(...params, cut.limit, cut.offset);
 
-  res.json({ projects: hydrateProjects(rows) });
+  res.json({ projects: hydrateProjects(rows), paging: cut.info });
 });
 
 /* ==========================================================================
    GET /api/explorer/coding-performance — Dedicated Recruiter Coding Section
    ========================================================================== */
+const CODING_SORTS = {
+  rank: '-cl.total_score', student: 'u.name COLLATE NOCASE', department: 's.department COLLATE NOCASE', score: 'cl.total_score', solved: 'cl.solved_count'
+};
 router.get('/coding-performance', requireRole('recruiter', 'admin', 'officer'), (req, res) => {
+  const p = readPage(req.query, CODING_SORTS);
   const isRec = req.user.role === 'recruiter';
   const { language, department, min_score, difficulty } = req.query;
 
@@ -563,20 +604,24 @@ router.get('/coding-performance', requireRole('recruiter', 'admin', 'officer'), 
   if (difficulty === 'Medium') where.push('cl.medium_solved > 0');
   if (difficulty === 'Hard') where.push('cl.hard_solved > 0');
 
-  const candidates = db.prepare(`
-    SELECT cl.*, u.name AS student_name, s.roll_no, s.department, s.programme, s.batch_year, s.cgpa,
-           rs.status AS shortlist_status
-    FROM coding_leaderboard cl
+  const from = `FROM coding_leaderboard cl
     JOIN users u ON u.id = cl.student_id
     JOIN students s ON s.user_id = cl.student_id
-    LEFT JOIN student_profile_visibility v ON v.student_id = cl.student_id
+    LEFT JOIN student_profile_visibility v ON v.student_id = cl.student_id`;
+  const cut = p
+    ? paging(p, db.prepare(`SELECT COUNT(*) c ${from} WHERE ${where.join(' AND ')}`).get(...params).c)
+    : { limit: 100, offset: 0 };
+  const usual = 'cl.total_score DESC, cl.solved_count DESC, cl.student_id';
+  const candidates = db.prepare(`
+    SELECT ROW_NUMBER() OVER (ORDER BY ${usual}) AS display_rank, cl.*, u.name AS student_name, s.roll_no, s.department, s.programme, s.batch_year, s.cgpa,
+           rs.status AS shortlist_status
+    ${from}
     LEFT JOIN recruiter_shortlists rs ON rs.recruiter_id = ? AND rs.student_id = cl.student_id
     WHERE ${where.join(' AND ')}
-    ORDER BY cl.total_score DESC, cl.solved_count DESC
-    LIMIT 100
-  `).all(req.user.id, ...params).map((r, idx) => ({
+    ORDER BY ${orderBy(p, CODING_SORTS, usual)}
+    LIMIT ? OFFSET ?
+  `).all(req.user.id, ...params, cut.limit, cut.offset).map(r => ({
     ...r,
-    display_rank: idx + 1,
     languages_used: parseJson(r.languages_used, [])
   }));
 
@@ -617,7 +662,7 @@ router.get('/coding-performance', requireRole('recruiter', 'admin', 'officer'), 
     completed_challenges: solvedMap.get(c.student_id) || []
   }));
 
-  res.json({ candidates: enriched });
+  res.json({ candidates: enriched, paging: cut.info });
 });
 
 /* ==========================================================================

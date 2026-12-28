@@ -33,9 +33,11 @@ const at = (days, h = 12, m = 0) => { const d = new Date(); d.setDate(d.getDate(
 const day = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const local = (d) => `${day(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const notes = (user, like) => db.prepare('SELECT * FROM notifications WHERE user_id = ? AND title LIKE ?').all(user, like);
+// The copy may already hold real slots and bookings.
+const INVITES_BEFORE = db.prepare('SELECT COUNT(*) n FROM interview_slot_invites').get().n;
 const rows = (app, round) => db.prepare('SELECT * FROM interviews WHERE application_id = ? AND round_name = ?').all(app, round);
 
-const S = []; const A = []; const B = []; let driveA; let driveB; let recId;
+const S = []; const A = []; const B = []; let driveA; let driveB; let recId; let BOOKED_BEFORE;
 const open = (who, drive, extra) => call(who, 'POST', `/interview-slots/drive/${drive}`,
   { round_name: 'HR', date: day(at(6)), from: '10:00', to: '11:30', duration_min: 30, capacity: 1, mode: 'online', venue: 'https://meet.example/abc', ...extra });
 const view = async (who, drive) => (await call(who, 'GET', `/interview-slots/drive/${drive}`)).json;
@@ -49,6 +51,7 @@ test.before(async () => {
   };
   await login('admin', 'placement@meskc.ac.in');
   recId = await login('rec', 'hr@prodevinfo.com');
+  BOOKED_BEFORE = notes(recId, 'Interview time booked').length;
   await login('other', 'hiring@southledger.co.in');
   const people = db.prepare(`SELECT u.id, u.email FROM users u JOIN students s ON s.user_id = u.id
     WHERE u.status = 'active' AND s.placed = 0 AND s.cgpa > 0 AND u.email LIKE 'student%@meskc.ac.in' ORDER BY u.id LIMIT 4`).all();
@@ -79,7 +82,7 @@ test('SLOT-01 bad input and strangers are refused', async () => {
   }
   assert.equal((await open('rec', driveA, {})).status, 400, 'nobody to book');
   assert.equal((await open('rec', driveA, { application_ids: [B[0]] })).status, 400, 'another drive\'s candidate');
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM interview_slot_invites').get().n, 0, 'nothing is left behind');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM interview_slot_invites').get().n, INVITES_BEFORE, 'nothing is left behind');
   assert.equal((await open('other', driveA, { application_ids: [A[0]] })).status, 403);
   assert.equal((await open('s0', driveA, { application_ids: [A[0]] })).status, 403);
   assert.equal((await call('other', 'GET', `/interview-slots/drive/${driveA}`)).status, 403);
@@ -108,7 +111,7 @@ test('SLOT-03 booking fills the place, feeds the interview list and calendar', a
   assert.equal(r.status, 201, r.text);
   assert.equal((await call('s0', 'POST', `/interview-slots/${s.id}/book`, {})).status, 409);
   assert.equal((await call('s1', 'POST', `/interview-slots/${s.id}/book`, {})).status, 409, 'full');
-  assert.equal(notes(recId, 'Interview time booked').length, 1);
+  assert.equal(notes(recId, 'Interview time booked').length, BOOKED_BEFORE + 1);
   const d = (await call('s0', 'GET', `/applications/${A[0]}`)).json;
   assert.equal(d.application.status, 'in_process'); assert.equal(d.application.current_round, 'HR');
   assert.equal(d.interviews.length, 1); assert.equal(d.slot_rounds[0].booking.venue, 'https://meet.example/abc');

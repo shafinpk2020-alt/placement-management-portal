@@ -257,6 +257,7 @@ const seed = db.transaction(() => {
 });
 
 seed();
+require('./demo_records').markSeedRecords(db); // this is sample data, and the dashboards say so
 require('./seed_modules').ensureModulesSeeded();
 require('./seed_coding_projects').ensureCodingAndProjectsSeeded();
 

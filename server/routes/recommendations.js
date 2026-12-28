@@ -3,6 +3,7 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth, requireRole, requirePermission } = require('../middleware/auth');
 const { logActivity } = require('../utils/activity');
+const { readPage, orderBy, paging, slicePage } = require('../utils/paginate');
 const {
   getSettings,
   updateSettings,
@@ -14,6 +15,8 @@ const {
   ensureRecommendationsPopulated,
   getStudentRecommendations
 } = require('../utils/recommender');
+
+const { adviceFor, learningPlan } = require('../utils/matchAdvice');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -40,6 +43,23 @@ router.get('/', requireRole('student'), (req, res) => {
   const data = getStudentRecommendations(req.user.id, req.query || {});
   if (!data) return res.status(404).json({ error: 'Student profile not found.' });
   res.json(data);
+});
+
+/** What would raise this student's match, by the portal's rules. POST adds an explanation from the AI service. */
+router.get('/drives/:driveId/advice', requireRole('student'), async (req, res) => {
+  const out = await adviceFor(req.user.id, Number(req.params.driveId));
+  if (!out) return res.status(404).json({ error: 'This drive is not open.' });
+  res.json(out);
+});
+router.post('/drives/:driveId/advice', requireRole('student'), async (req, res) => {
+  const out = await adviceFor(req.user.id, Number(req.params.driveId), { ai: true });
+  if (!out) return res.status(404).json({ error: 'This drive is not open.' });
+  res.json(out);
+});
+
+router.get('/learning-plan', requireRole('student'), (req, res) => {
+  const hours = Math.min(40, Math.max(2, Math.round(Number(req.query.hours)) || 8));
+  res.json(learningPlan(req.user.id, hours));
 });
 
 router.get('/history', requireRole('student'), (req, res) => {
@@ -73,6 +93,8 @@ router.post('/refresh', requireRole('student'), (req, res) => {
 /* ==========================================================================
    Recruiter / Admin / Officer: Suitable Candidate Matches for a Drive
    ========================================================================== */
+/* Scores of a drive that is not open are worked out here, so this list is sorted here too. */
+const CANDIDATE_SORTS = { candidate: c => c.name.toLowerCase(), match: c => c.match_score, eligibility: c => Number(c.eligible), academics: c => Number(c.cgpa || 0) };
 router.get('/drives/:driveId/candidates', requireRole('recruiter', 'admin', 'officer'), (req, res) => {
   if (req.user.role === 'recruiter' && req.user.status !== 'active') {
     return res.status(403).json({ error: 'Your recruiter account is awaiting approval from the placement cell.' });
@@ -274,7 +296,13 @@ router.get('/drives/:driveId/candidates', requireRole('recruiter', 'admin', 'off
     );
   }
 
-  const limit = Math.min(250, Math.max(10, Number(req.query.limit || 100)));
+  const p = readPage(req.query, CANDIDATE_SORTS);
+  if (p?.sort) {
+    const key = CANDIDATE_SORTS[p.sort];
+    const sign = p.dir === 'desc' ? -1 : 1;
+    filtered = [...filtered].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0) * sign);
+  }
+  const cut = p ? slicePage(p, filtered) : { rows: filtered.slice(0, Math.min(250, Math.max(10, Number(req.query.limit || 100)))) };
 
   res.json({
     drive: {
@@ -296,7 +324,8 @@ router.get('/drives/:driveId/candidates', requireRole('recruiter', 'admin', 'off
       strong_matches: allAuthorized.filter(c => c.eligible && c.match_score >= settings.min_match_score).length,
       applied_count: allAuthorized.filter(c => !!c.application_id).length
     },
-    candidates: filtered.slice(0, limit)
+    candidates: cut.rows,
+    paging: cut.info
   });
 });
 
@@ -390,9 +419,13 @@ router.get('/admin/overview', requirePermission('manage_recommendations'), (_req
   });
 });
 
+const MATCH_SORTS = {
+  student: 'u.name COLLATE NOCASE', drive: 'd.title COLLATE NOCASE', match: 'jr.match_score', eligibility: 'jr.eligible', applied: 'a.status'
+};
 router.get('/admin/matches', requirePermission('manage_recommendations'), (req, res) => {
   ensureRecommendationsPopulated();
   const { drive_id, eligible, department, min_score, q } = req.query;
+  const p = readPage(req.query, MATCH_SORTS);
   const where = ["d.status = 'open'", "u.status = 'active'"];
   const params = [];
 
@@ -407,7 +440,10 @@ router.get('/admin/matches', requirePermission('manage_recommendations'), (req, 
     params.push(like, like, like, like);
   }
 
-  const limit = Math.min(400, Math.max(10, Number(req.query.limit || 150)));
+  const cut = p
+    ? paging(p, db.prepare(`SELECT COUNT(*) FROM job_recommendations jr JOIN users u ON u.id = jr.student_id JOIN students s ON s.user_id = u.id
+        JOIN drives d ON d.id = jr.drive_id JOIN companies c ON c.id = d.company_id WHERE ${where.join(' AND ')}`).pluck().get(...params))
+    : { limit: Math.min(400, Math.max(10, Number(req.query.limit || 150))), offset: 0 };
   const rows = db.prepare(`
     SELECT jr.*,
            u.name AS student_name, u.email AS student_email,
@@ -422,9 +458,9 @@ router.get('/admin/matches', requirePermission('manage_recommendations'), (req, 
     JOIN companies c ON c.id = d.company_id
     LEFT JOIN applications a ON a.drive_id = d.id AND a.student_id = u.id
     WHERE ${where.join(' AND ')}
-    ORDER BY jr.match_score DESC, jr.eligible DESC, s.cgpa DESC
-    LIMIT ?
-  `).all(...params, limit).map(r => ({
+    ORDER BY ${orderBy(p, MATCH_SORTS, 'jr.match_score DESC, jr.eligible DESC, s.cgpa DESC, jr.id DESC')}
+    LIMIT ? OFFSET ?
+  `).all(...params, cut.limit, cut.offset).map(r => ({
     ...r,
     eligible: r.eligible === 1,
     hard_fail: r.hard_fail === 1,
@@ -435,16 +471,23 @@ router.get('/admin/matches', requirePermission('manage_recommendations'), (req, 
     reasons: parseJson(r.reasons_json, [])
   }));
 
-  res.json({ matches: rows });
+  res.json({ matches: rows, paging: cut.info });
 });
 
+const HISTORY_SORTS = {
+  student: 'u.name COLLATE NOCASE', drive: 'd.title COLLATE NOCASE', event: 'rh.event_type', score: 'rh.match_score', eligibility: 'rh.eligible', when: 'rh.created_at'
+};
 router.get('/admin/history', requirePermission('manage_recommendations'), (req, res) => {
+  const p = readPage(req.query, HISTORY_SORTS);
   const where = [];
   const params = [];
   if (req.query.drive_id) { where.push('rh.drive_id = ?'); params.push(Number(req.query.drive_id)); }
   if (req.query.student_id) { where.push('rh.student_id = ?'); params.push(Number(req.query.student_id)); }
   if (req.query.event_type) { where.push('rh.event_type = ?'); params.push(req.query.event_type); }
-  const limit = Math.min(200, Math.max(10, Number(req.query.limit || 80)));
+  const filter = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const cut = p
+    ? paging(p, db.prepare(`SELECT COUNT(*) FROM recommendation_history rh JOIN users u ON u.id = rh.student_id JOIN drives d ON d.id = rh.drive_id JOIN companies c ON c.id = d.company_id ${filter}`).pluck().get(...params))
+    : { limit: Math.min(200, Math.max(10, Number(req.query.limit || 80))), offset: 0 };
 
   const rows = db.prepare(`
     SELECT rh.*, u.name AS student_name, s.roll_no, d.title AS drive_title, c.name AS company_name
@@ -453,12 +496,12 @@ router.get('/admin/history', requirePermission('manage_recommendations'), (req, 
     LEFT JOIN students s ON s.user_id = rh.student_id
     JOIN drives d ON d.id = rh.drive_id
     JOIN companies c ON c.id = d.company_id
-    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-    ORDER BY rh.created_at DESC, rh.id DESC
-    LIMIT ?
-  `).all(...params, limit);
+    ${filter}
+    ORDER BY ${orderBy(p, HISTORY_SORTS, 'rh.created_at DESC, rh.id DESC')}
+    LIMIT ? OFFSET ?
+  `).all(...params, cut.limit, cut.offset);
 
-  res.json({ history: rows });
+  res.json({ history: rows, paging: cut.info });
 });
 
 router.get('/settings', requirePermission('manage_recommendations'), (_req, res) => {

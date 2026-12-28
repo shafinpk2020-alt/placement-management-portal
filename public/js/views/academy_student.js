@@ -11,9 +11,10 @@
    ========================================================================== */
 import {
   el, icon, toast, modal, confirmAction, emptyState, pageHead, sectionHead, field, input, textarea, select,
-  date, dateTime, relative, scoreRing, linkRow, facts, loading, stat
+  date, dateTime, relative, scoreRing, linkRow, facts, loading, stat, failed
 } from '../ui.js';
 import { api } from '../api.js';
+import { onRestore, tryLater } from '../connection.js';
 import { navigate } from '../router.js';
 import { logoMark } from '../brand.js';
 import { kpi } from '../charts.js';
@@ -754,7 +755,7 @@ export async function academyAttemptView({ params }) {
     dirty = false;
     saveNote.textContent = 'Saving…';
     try { await api.put(`/academy/attempts/${kind}/${attempt.id}/answers`, { answers }); saveNote.textContent = 'Saved'; }
-    catch (err) { saveNote.textContent = err.message; dirty = true; }
+    catch (err) { saveNote.textContent = err.unanswered ? 'Not saved yet. Sent again by itself.' : err.message; dirty = true; }
   }
   const saver = setInterval(() => { if (!timer.isConnected) clearInterval(saver); else save(); }, 4000);
   const tick = setInterval(() => {
@@ -766,15 +767,21 @@ export async function academyAttemptView({ params }) {
   }, 1000);
 
   async function submit(auto = false) {
-    if (submitting) return;
+    if (submitting || !timer.isConnected) return;
     submitting = true;
-    clearInterval(tick); clearInterval(saver);
     try {
       const r = await api.post(`/academy/attempts/${kind}/${attempt.id}/submit`, { answers });
+      clearInterval(tick); clearInterval(saver);
       if (auto) toast('Time is up. Your answers were submitted.');
       host.closest('.page')?.replaceWith(resultPage(r.result));
       window.scrollTo(0, 0);
-    } catch (err) { submitting = false; toast(err.message, 'error'); }
+    } catch (err) {
+      submitting = false;
+      if (auto && err.unanswered) {
+        saveNote.textContent = 'Time is up. Not submitted yet: this is sent again by itself. Keep this page open.';
+        tryLater(err, () => submit(true));
+      } else toast(err.message, 'error');
+    }
   }
   function confirmSubmit() {
     const open = questions.filter(q => answers[q.id] === undefined).length;
@@ -789,28 +796,30 @@ export async function academyAttemptView({ params }) {
     palette.replaceChildren(...questions.map((q, i) => el('button', {
       type: 'button', class: `q-num${i === idx ? ' current' : ''}${answers[q.id] !== undefined ? ' answered' : ''}`,
       text: String(i + 1), 'aria-label': `Question ${i + 1}${answers[q.id] !== undefined ? ', answered' : ''}`,
-      onclick: () => { idx = i; render(); }
+      'aria-current': i === idx ? 'true' : null, onclick: () => { idx = i; render(); palette.children[i].focus(); }
     })));
   }
+  /* After Next or Previous the reader starts at the new question, not at the top of the page. */
+  const toQuestion = () => host.querySelector('.ac-q-text')?.focus({ preventScroll: true });
   function render() {
     const q = questions[idx];
     host.replaceChildren(el('div.card.ac-question', {},
       el('div.row.between.wrap', { style: { marginBottom: '10px' } },
         el('span.badge.badge-ink', { text: `Question ${idx + 1} of ${questions.length}` }),
         el('span.badge', { text: `${q.marks} mark${q.marks === 1 ? '' : 's'}` })),
-      el('div.ac-q-text', {}, ...multiline(q.question_text)),
+      el('div.ac-q-text', { tabindex: '-1' }, ...multiline(q.question_text)),
       q.code_snippet ? codeBlock(q.code_snippet) : null,
       el('div.stack-sm', { role: 'radiogroup', 'aria-label': `Answers for question ${idx + 1}` }, q.options.map((o, oi) => {
         const on = answers[q.id] === oi;
         return el('label', { class: `option-card${on ? ' selected' : ''}` },
-          el('input', { type: 'radio', name: `q_${q.id}`, checked: on, onchange: () => { answers[q.id] = oi; dirty = true; render(); } }),
+          el('input', { type: 'radio', name: `q_${q.id}`, checked: on, onchange: () => { answers[q.id] = oi; dirty = true; render(); host.querySelector('input:checked')?.focus({ preventScroll: true }); } }),
           el('span.opt-key.mono', { text: String.fromCharCode(65 + oi) }),
           el('span.grow', {}, ...inline(o)));
       })),
       el('div.row.between', { style: { marginTop: '16px' } },
-        el('button.btn.btn-ghost', { type: 'button', text: '← Previous', disabled: idx === 0, onclick: () => { idx--; render(); } }),
+        el('button.btn.btn-ghost', { type: 'button', text: '← Previous', disabled: idx === 0, onclick: () => { idx--; render(); toQuestion(); } }),
         idx < questions.length - 1
-          ? el('button.btn', { type: 'button', text: 'Next →', onclick: () => { idx++; render(); } })
+          ? el('button.btn', { type: 'button', text: 'Next →', onclick: () => { idx++; render(); toQuestion(); } })
           : el('button.btn.btn-primary', { type: 'button', text: 'Review and submit', onclick: confirmSubmit }))
     ));
     renderPalette();
@@ -866,7 +875,7 @@ function resultPage(r) {
       sectionHead('Review', { hint: r.answer_key_shown ? 'Correct answers and explanations' : 'Correct answers are shown once you pass or have no attempts left.' }),
       el('div.stack', {}, r.review.map((q, i) => el(`div.card.ac-review.${q.is_correct ? 'ok' : 'no'}`, {},
         el('div.row.between.wrap', {}, el('b', { text: `Question ${i + 1}` }), el(`span.badge.${q.is_correct ? 'badge-green' : 'badge-clay'}`, { text: q.is_correct ? 'Correct' : q.your_answer === null ? 'Not answered' : 'Incorrect' })),
-        el('div.ac-q-text', {}, ...multiline(q.question_text)),
+        el('div.ac-q-text', { tabindex: '-1' }, ...multiline(q.question_text)),
         q.code_snippet ? codeBlock(q.code_snippet) : null,
         el('ol.ac-review-opts', { type: 'A' }, q.options.map((o, oi) => el('li', {
           class: [oi === q.your_answer ? 'mine' : '', oi === q.correct_answer ? 'right' : ''].filter(Boolean).join(' ')
@@ -887,9 +896,9 @@ export async function academyMyLearningView({ query }) {
   return el('div.page', {},
     pageHead({ eyebrow: 'MESKC Skill Academy', title: 'My learning', lede: 'Every course you are enrolled in, with module-by-module progress.' }),
     subnav('#/academy/my-learning'),
-    el('div.seg', { role: 'tablist', style: { marginBottom: '16px' } },
-      el('button', { type: 'button', class: tab === 'active' ? 'active' : '', text: `In progress (${d.learning.filter(l => l.status !== 'completed').length})`, onclick: () => navigate('/academy/my-learning') }),
-      el('button', { type: 'button', class: tab === 'completed' ? 'active' : '', text: `Completed (${d.stats.completed})`, onclick: () => navigate('/academy/my-learning?tab=completed') })),
+    el('div.seg', { role: 'group', 'aria-label': 'Which courses to show', style: { marginBottom: '16px' } },
+      el('button', { type: 'button', class: tab === 'active' ? 'active' : '', 'aria-pressed': String(tab === 'active'), text: `In progress (${d.learning.filter(l => l.status !== 'completed').length})`, onclick: () => navigate('/academy/my-learning') }),
+      el('button', { type: 'button', class: tab === 'completed' ? 'active' : '', 'aria-pressed': String(tab === 'completed'), text: `Completed (${d.stats.completed})`, onclick: () => navigate('/academy/my-learning?tab=completed') })),
     rows.length
       ? el('div.grid.grid-2', {}, rows.map(learningCard))
       : emptyState('book', tab === 'completed' ? 'No completed course yet' : 'No course in progress', tab === 'completed' ? 'Courses appear here once you meet every requirement.' : 'Enrol in a course to start learning.',
@@ -1049,9 +1058,9 @@ export async function academyCertificatesView() {
     pageHead({ eyebrow: 'MESKC Skill Academy', title: 'My certificates', lede: 'Preview, download and print your certificates, and share their verification link. Anyone can confirm a certificate with its ID or QR code.' }),
     subnav('#/academy/certificates'),
     d.certificates.length ? el('div.kpis.section', {},
-      kpi({ glyph: 'award', label: 'Certificates earned', value: issued.length, detail: issued.length ? `Latest ${date(issued[0].issue_date)}` : 'None valid', tone: 'amber' }),
-      kpi({ glyph: 'clock', label: 'Waiting for approval', value: pending.length, detail: pending.length ? 'The Academy office reviews requests' : 'Nothing pending' }),
-      kpi({ glyph: 'book', label: 'Ready to request', value: d.ready.length, detail: d.ready.length ? 'Completed, not yet requested' : 'Nothing waiting', href: d.ready[0] ? `#/academy/courses/${d.ready[0].course_id}` : undefined })) : null,
+      kpi({ glyph: 'award', label: 'Certificates earned', value: issued.length, detail: issued.length ? `Latest ${date(issued[0].issue_date)}` : 'None valid', tone: 'amber', show: '.ac-cert-grid' }),
+      kpi({ glyph: 'clock', label: 'Waiting for approval', value: pending.length, detail: pending.length ? 'The Academy office reviews requests' : 'Nothing pending', show: ['Requests', '.ac-cert-grid'] }),
+      kpi({ glyph: 'book', label: 'Ready to request', value: d.ready.length, detail: d.ready.length ? 'Completed, not yet requested' : 'Nothing waiting', href: d.ready[0] ? `#/academy/courses/${d.ready[0].course_id}` : '#/academy/my-learning' })) : null,
     d.ready.length ? el('div.notice.notice-info.section', {}, el('b', { text: 'Ready to request: ' }),
       d.ready.map((r, i) => el('span', {}, i ? ', ' : '', el('a', { href: `#/academy/courses/${r.course_id}`, text: r.title })))) : null,
     d.certificates.length
@@ -1106,14 +1115,22 @@ export async function academyVerifyView(code) {
     if (location.pathname !== `/verify/${v}`) history.replaceState(null, '', `/verify/${encodeURIComponent(v)}`);
     let r;
     try {
-      const res = await fetch(`/api/academy/verify/${encodeURIComponent(v)}`);
-      r = await res.json();
-    } catch (_) { r = { valid: false, error: 'Could not reach the verification service. Try again.' }; }
+      r = await api.get(`/${/^MEVT-/.test(v) ? 'events' : 'academy'}/verify/${encodeURIComponent(v)}`, { quiet: true, background: true });
+    } catch (e) {
+      // No answer says nothing about the certificate, so it is not called invalid.
+      if (e.unanswered) {
+        box.replaceChildren(failed(e, () => check(c)));
+        if (e.kind === 'offline' || e.kind === 'network') onRestore(() => { if (box.isConnected && codeInput.value.trim().toUpperCase() === v) check(c); });
+        return;
+      }
+      r = e.payload || { valid: false, error: e.message };
+    }
     if (!r.certificate) {
       box.replaceChildren(el('div.ac-verify-card.bad', {}, el('div.ac-verify-mark', {}, icon('x')), el('div', {}, el('h2', { text: 'Not verified' }), el('p', { text: r.error || 'No certificate has this ID.' }))));
       return;
     }
     const x = r.certificate;
+    const held = x.kind === 'event' && (x.starts_on === x.ends_on ? date(x.starts_on) : `${date(x.starts_on)} to ${date(x.ends_on)}`);
     const tone = !r.valid ? 'bad' : x.demo ? 'demo' : 'ok';
     const label = !r.valid ? 'Revoked' : x.demo ? 'Demonstration' : 'Valid';
     box.replaceChildren(el(`div.ac-verify-card.${tone}`, {},
@@ -1127,8 +1144,9 @@ export async function academyVerifyView(code) {
         el('dl.ac-verify-facts', {}, [
           ['Certificate ID', x.certificate_code, 'mono'],
           ['Student name', x.student_name],
-          ['Course', x.course_title],
-          ['Level', `${x.course_level}${x.duration_hours ? ` · ${x.duration_hours} learning hours` : ''}`],
+          ...(held ? [['Event', x.event_title], ['Type', `${x.category}${x.hours ? ` · ${x.hours} ${x.hours === 1 ? 'hour' : 'hours'}` : ''}`], ['Held on', held], ['Conducted with', x.host_name]] : [
+            ['Course', x.course_title],
+            ['Level', `${x.course_level}${x.duration_hours ? ` · ${x.duration_hours} learning hours` : ''}`]]),
           ['Issuing institution', `${x.issuer} · ${x.programme}`],
           ['Completion date', x.completed_on ? date(x.completed_on) : null],
           ['Issue date', date(x.issue_date)],
@@ -1145,7 +1163,7 @@ export async function academyVerifyView(code) {
   return el('main.ac-verify', { id: 'content' },
     el('header.ac-verify-head', {},
       el('span.brand-logo', {}, logoMark()),
-      el('div', {}, el('b', { text: 'M.E.S Kalladi College (Autonomous), Mannarkkad' }), el('div.small.muted', { text: 'MESKC Skill Academy · Certificate verification' }))),
+      el('div', {}, el('b', { text: 'M.E.S Kalladi College (Autonomous), Mannarkkad' }), el('div.small.muted', { text: 'Skill Academy and Events Center · Certificate verification' }))),
     el('section.card.ac-verify-box', {},
       el('h1', { text: 'Verify a certificate' }),
       el('p.muted', { text: 'Enter the certificate ID printed on the certificate, or scan its QR code. Only the details printed on the certificate are shown.' }),

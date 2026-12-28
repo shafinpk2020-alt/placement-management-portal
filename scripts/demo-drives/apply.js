@@ -104,6 +104,7 @@ const DRIVES = THIRD ? require('./drives-3') : process.argv.includes('--second')
     };
     const keys = Object.keys(row);
     const id = db.prepare(`INSERT INTO drives (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...Object.values(row)).lastInsertRowid;
+    db.prepare('UPDATE drives SET is_demo = 1 WHERE id = ?').run(id);
     return { id: Number(id), company: c.name, title: d.title };
   })))();
   fs.writeFileSync(MANIFEST, JSON.stringify({ added_at: new Date().toISOString(), backup, drives: added }, null, 2));

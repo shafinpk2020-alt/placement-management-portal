@@ -11,19 +11,22 @@ import {
   el, icon, toast, modal, confirmAction, emptyState, pageHead, sectionHead, field, input, textarea, select,
   date, dateTime, relative, facts, linkRow, loading, checkGrid, readChecks
 } from '../ui.js';
-import { api } from '../api.js';
+import { api, uploadForm } from '../api.js';
 import { navigate } from '../router.js';
-import { state, is, loadMeta } from '../store.js';
+import { state, is, loadMeta, canOpen } from '../store.js';
 import { kpi, chartCard, barChart } from '../charts.js';
 import {
   levelBadge, acBadge, LESSON_ICON, LESSON_LABEL, SUBMISSION_TYPE, pct, multiline, markdown, codeBlock,
   completionLedger, progressBar, moduleRail, certificateImage, openCertificate, hoursLabel, materialsList, fileSize
 } from './academy_common.js';
+import { pagedList } from '../components/paged_list.js';
 import { techRow, techIcon, TECH } from './tech_icons.js';
 
 /* ------------------------------------------------------------ helpers */
 const can = (key) => is.admin() || !!state.permissions?.[key];
 const canAny = (...keys) => keys.some(can);
+/** A list the server pages, already loading. */
+const listNow = (options, tag = 'div') => { const host = el(tag); pagedList(host, options).load(); return host; };
 const reload = () => window.dispatchEvent(new HashChangeEvent('hashchange'));
 
 const TABS = [
@@ -57,6 +60,11 @@ const send = (fn, after = reload) => async () => {
 
 const checkbox = (name, label, checked, hint) => el('label.check.ac-toggle', { title: hint || null },
   el('input', { type: 'checkbox', name, checked: !!checked }), el('span', { text: label }));
+/** Address of a figure's own list, or undefined when this officer may not open it. */
+const listLink = (page, filters = {}) => {
+  const q = new URLSearchParams(Object.entries(filters).filter(([, v]) => v)).toString();
+  return canOpen(`#/cms/academy/${page}`) ? `#/cms/academy/${page}${q ? `?${q}` : ''}` : undefined;
+};
 const lines = (arr) => (arr || []).join('\n');
 const readFields = (root) => {
   const out = {};
@@ -93,11 +101,11 @@ export async function cmsAcademyOverviewView() {
     subnav('#/cms/academy'),
     el('div.kpis.six', {},
       kpi({ glyph: 'book', label: 'Published courses', value: k.courses_published, detail: `${k.courses_total} in total`, href: '#/cms/academy/courses' }),
-      kpi({ glyph: 'users', label: 'Learners', value: k.learners, detail: `${k.enrollments} enrolments`, tone: 'teal', href: canAny('manage_academy_enrollments', 'view_academy_reports') ? '#/cms/academy/enrollments' : null }),
-      kpi({ glyph: 'play', label: 'Active', value: k.active, detail: 'Learning now', tone: 'violet' }),
-      kpi({ glyph: 'check-circle', label: 'Completed', value: k.completed, detail: 'All requirements met', tone: 'green' }),
-      kpi({ glyph: 'award', label: 'Certificates', value: k.certificates, detail: k.pending_requests ? `${k.pending_requests} awaiting approval` : 'Issued', tone: 'amber' }),
-      kpi({ glyph: 'gauge', label: 'Average progress', value: `${k.avg_progress ?? 0}%`, detail: 'Active and completed', bar: k.avg_progress || 0 })
+      kpi({ glyph: 'users', label: 'Learners', value: k.learners, detail: `${k.enrollments} enrolments`, tone: 'teal', href: listLink('enrollments'), show: 'Courses' }),
+      kpi({ glyph: 'play', label: 'Active', value: k.active, detail: 'Learning now', tone: 'violet', href: listLink('enrollments', { status: 'active' }), show: 'Courses' }),
+      kpi({ glyph: 'check-circle', label: 'Completed', value: k.completed, detail: 'All requirements met', tone: 'green', href: listLink('enrollments', { status: 'completed' }), show: 'Courses' }),
+      kpi({ glyph: 'award', label: 'Certificates', value: k.certificates, detail: k.pending_requests ? `${k.pending_requests} awaiting approval` : 'Issued', tone: 'amber', href: listLink('certificates', { tab: 'issued', status: 'issued' }), show: 'Courses' }),
+      kpi({ glyph: 'gauge', label: 'Average progress', value: `${k.avg_progress ?? 0}%`, detail: 'Active and completed', bar: k.avg_progress || 0, show: 'Courses' })
     ),
     el('div.dash', {},
       el('section.card.span-8', {},
@@ -523,23 +531,9 @@ function uploadMaterialDialog(m, options) {
         fd.append('status', status.value);
         fd.append('file', f);
         bar.hidden = false;
-        return uploadWithProgress(`/academy/manage/modules/${m.id}/materials`, fd, (p) => { bar.firstChild.style.width = `${Math.round(p * 100)}%`; });
+        return uploadForm(`/api/academy/manage/modules/${m.id}/materials`, fd, (p) => { bar.firstChild.style.width = `${Math.round(p * 100)}%`; });
       })
     }]
-  });
-}
-
-/** POSTs a FormData with upload progress (api.uploadWithProgress sends one file only). */
-function uploadWithProgress(path, fd, onProgress) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api${path}`);
-    xhr.setRequestHeader('Authorization', `Bearer ${localStorage.getItem('meskc.token')}`);
-    xhr.responseType = 'json';
-    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
-    xhr.onerror = () => reject(new Error('The upload was interrupted. Check your connection and try again.'));
-    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve(xhr.response || {}) : reject(new Error(xhr.response?.error || 'The upload failed. Try again.')));
-    xhr.send(fd);
   });
 }
 
@@ -560,10 +554,9 @@ async function learnersTab(c) {
   const seeReports = can('view_academy_reports');
   const [rep, enr] = await Promise.all([
     seeReports ? api.get(`/academy/manage/reports?course_id=${c.id}`) : Promise.resolve(null),
-    api.get(`/academy/manage/enrollments?course_id=${c.id}`).catch(() => ({ enrollments: [] }))
+    seeReports ? { enrollments: [] } : api.get(`/academy/manage/enrollments?course_id=${c.id}`).catch(() => ({ enrollments: [] }))
   ]);
-  const list = enr.enrollments || [];
-  const live = list.filter(e => e.status !== 'dropped');
+  const live = (enr.enrollments || []).filter(e => e.status !== 'dropped');
   const s = rep?.summary || {
     enrolled: live.length, active: live.filter(e => e.status === 'active').length, completed: live.filter(e => e.status === 'completed').length,
     avg_progress: live.length ? Math.round(live.reduce((n, e) => n + e.progress_pct, 0) / live.length * 10) / 10 : 0, certificates: c.certificates
@@ -572,11 +565,11 @@ async function learnersTab(c) {
   const modules = rep?.modules || [];
   return el('div.stack-lg', {},
     el('div.kpis', {},
-      kpi({ glyph: 'users', label: 'Enrolled', value: s.enrolled, detail: 'Not counting students who left' }),
-      kpi({ glyph: 'play', label: 'In progress', value: s.active, tone: 'teal' }),
-      kpi({ glyph: 'check-circle', label: 'Completed', value: s.completed, detail: `${s.completion_rate}% completion rate`, bar: s.completion_rate, tone: 'violet' }),
-      kpi({ glyph: 'gauge', label: 'Average progress', value: `${s.avg_progress}%`, bar: s.avg_progress }),
-      kpi({ glyph: 'award', label: 'Certificates', value: s.certificates, detail: c.auto_issue_certificate ? 'Issued automatically on completion' : 'Issued on approval', tone: 'amber', href: can('approve_academy_certificates') ? '#/cms/academy/certificates' : null })),
+      kpi({ glyph: 'users', label: 'Enrolled', value: s.enrolled, detail: 'Not counting students who left', show: 'Enrolled students' }),
+      kpi({ glyph: 'play', label: 'In progress', value: s.active, tone: 'teal', href: listLink('enrollments', { course_id: c.id, status: 'active' }), show: 'Enrolled students' }),
+      kpi({ glyph: 'check-circle', label: 'Completed', value: s.completed, detail: `${s.completion_rate}% completion rate`, bar: s.completion_rate, tone: 'violet', href: listLink('enrollments', { course_id: c.id, status: 'completed' }), show: 'Enrolled students' }),
+      kpi({ glyph: 'gauge', label: 'Average progress', value: `${s.avg_progress}%`, bar: s.avg_progress, show: ['Module completion', 'Enrolled students'] }),
+      kpi({ glyph: 'award', label: 'Certificates', value: s.certificates, detail: c.auto_issue_certificate ? 'Issued automatically on completion' : 'Issued on approval', tone: 'amber', href: listLink('certificates', { tab: 'issued', status: 'issued', course_id: c.id }), show: 'Enrolled students' })),
     modules.length ? el('section.card', {},
       sectionHead('Module completion', { hint: 'Learners who finished each module (lessons, quiz and assignment)', action: el('a.small', { href: `#/cms/academy/reports?course_id=${c.id}`, text: 'Full report →' }) }),
       el('div.ac-funnel', {}, modules.map((m, i) => {
@@ -587,7 +580,11 @@ async function learnersTab(c) {
       }))) : null,
     el('section.card', {},
       sectionHead('Enrolled students', { hint: 'Open a learner to see every lesson, quiz, assignment and the audit trail', action: can('manage_academy_enrollments') ? el('a.small', { href: `#/cms/academy/enrollments?course_id=${c.id}`, text: 'Manage enrolments →' }) : null }),
-      list.length ? el('div.table-wrap', {}, el('table', {},
+      listNow({
+        address: () => `/academy/manage/enrollments?course_id=${c.id}`, rows: 'enrollments',
+        sorts: { Student: 'student', Status: 'status', Progress: 'progress', Enrolled: 'enrolled', 'Last active': 'active' },
+        empty: () => emptyState('users', 'Nobody has enrolled yet', c.status === 'published' ? 'Students enrol from Explore courses, or assign them under Enrolments.' : 'Publish the course so students can enrol.'),
+        draw: (list, _, table) => el('div.table-wrap', {}, el('table', table,
         el('thead', {}, el('tr', {}, ['Student', 'Status', 'Progress', 'Enrolled', 'Last active', ''].map(h => el('th', { text: h })))),
         el('tbody', {}, list.map(e => el('tr', {},
           el('td', {}, el('b', { text: e.student_name }), el('div.tiny.muted', { text: [e.roll_no, e.department, e.batch_year].filter(Boolean).join(' · ') })),
@@ -596,7 +593,7 @@ async function learnersTab(c) {
           el('td', { text: date(e.enrolled_at) }),
           el('td', { text: e.last_activity_at ? relative(e.last_activity_at) : '—' }),
           el('td', {}, el('button.btn.btn-sm', { type: 'button', text: 'View progress', onclick: () => enrollmentDialog(e.id) })))))))
-        : emptyState('users', 'Nobody has enrolled yet', c.status === 'published' ? 'Students enrol from Explore courses, or assign them under Enrolments.' : 'Publish the course so students can enrol.'))
+      }))
   );
 }
 
@@ -762,10 +759,7 @@ function assignmentDialog(d, a) {
    ========================================================================== */
 export async function cmsAcademyEnrollmentsView({ query }) {
   if (!canAny('manage_academy_enrollments', 'view_academy_reports')) return noAccess();
-  const [{ courses }, { enrollments }] = await Promise.all([
-    api.get('/academy/manage/courses'),
-    api.get(`/academy/manage/enrollments?${new URLSearchParams({ course_id: query.course_id || '', status: query.status || '', q: query.q || '' })}`)
-  ]);
+  const { courses } = await api.get('/academy/manage/courses');
   const courseSel = select('course_id', [['', 'All courses'], ...courses.map(c => [c.id, `${c.code} · ${c.title}`])], query.course_id || '');
   const statusSel = select('status', [['', 'Any status'], ['active', 'In progress'], ['completed', 'Completed'], ['suspended', 'On hold'], ['dropped', 'Left']], query.status || '');
   const q = input('q', { type: 'search', value: query.q || '', placeholder: 'Name, email or roll number' });
@@ -779,7 +773,11 @@ export async function cmsAcademyEnrollmentsView({ query }) {
       can('manage_academy_enrollments') ? [el('button.btn.btn-primary', { type: 'button', text: '＋ Assign students', onclick: () => assignDialog(courses.filter(c => c.status === 'published'), query.course_id) })] : []),
     subnav('#/cms/academy/enrollments'),
     el('div.filters', {}, courseSel, statusSel, q, el('button.btn', { type: 'button', text: 'Filter', onclick: apply })),
-    enrollments.length ? el('section.card', {}, el('div.table-wrap', {}, el('table', {},
+    listNow({
+      address: () => `/academy/manage/enrollments?${new URLSearchParams({ course_id: query.course_id || '', status: query.status || '', q: query.q || '' })}`, rows: 'enrollments',
+      sorts: { Student: 'student', Course: 'course', Status: 'status', How: 'how', Progress: 'progress', Enrolled: 'enrolled', Due: 'due' },
+      empty: () => emptyState('users', 'No enrolments match', 'Change the filters, or assign students to a course.'),
+      draw: (enrollments, _, table) => el('section.card', {}, el('div.table-wrap', {}, el('table', table,
       el('thead', {}, el('tr', {}, ['Student', 'Course', 'Status', 'How', 'Progress', 'Enrolled', 'Due', ''].map(h => el('th', { text: h })))),
       el('tbody', {}, enrollments.map(e => el('tr', {},
         el('td', {}, el('b', { text: e.student_name }), el('div.tiny.muted', { text: [e.roll_no, e.department, e.batch_year].filter(Boolean).join(' · ') })),
@@ -790,7 +788,7 @@ export async function cmsAcademyEnrollmentsView({ query }) {
         el('td', { text: date(e.enrolled_at) }),
         el('td', { text: e.due_date ? date(e.due_date) : '—' }),
         el('td', {}, el('button.btn.btn-sm', { type: 'button', text: 'View', onclick: () => enrollmentDialog(e.id) }))))))))
-      : emptyState('users', 'No enrolments match', 'Change the filters, or assign students to a course.')
+    })
   );
 }
 
@@ -906,13 +904,13 @@ export async function cmsAcademyAssessmentsView({ query }) {
     head('Assessment management', 'Every quiz and examination attempt, with extra attempts granted to students who need them. Edit questions from each course\'s builder.'),
     subnav('#/cms/academy/assessments'),
     el('div.kpis', {},
-      kpi({ glyph: 'clipboard', label: 'Attempts', value: d.attempts.length, detail: `${d.attempts.length - submitted.length} in progress` }),
-      kpi({ glyph: 'check-circle', label: 'Pass rate', value: `${passRate}%`, detail: 'Of submitted attempts', bar: passRate, tone: 'teal' }),
-      kpi({ glyph: 'gauge', label: 'Average score', value: `${avg}%`, detail: 'Submitted attempts', bar: avg, tone: 'violet' }),
-      kpi({ glyph: 'refresh', label: 'Extra attempts', value: d.grants.length, detail: 'Granted so far', tone: 'amber' }),
+      kpi({ glyph: 'clipboard', label: 'Attempts', value: d.attempts.length, detail: `${d.attempts.length - submitted.length} in progress`, show: ['#attempts', '.empty'] }),
+      kpi({ glyph: 'check-circle', label: 'Pass rate', value: `${passRate}%`, detail: 'Of submitted attempts', bar: passRate, tone: 'teal', show: ['#attempts', '.empty'] }),
+      kpi({ glyph: 'gauge', label: 'Average score', value: `${avg}%`, detail: 'Submitted attempts', bar: avg, tone: 'violet', show: ['#attempts', '.empty'] }),
+      kpi({ glyph: 'refresh', label: 'Extra attempts', value: d.grants.length, detail: 'Granted so far', tone: 'amber', show: ['Extra attempts granted', '#attempts', '.empty'] }),
       kpi({ glyph: 'book', label: 'Courses', value: courses.length, detail: 'Open a course to edit questions', href: '#/cms/academy/courses' })),
     el('div.filters', {}, courseSel, kindSel),
-    d.attempts.length ? el('section.card', {}, el('div.table-wrap', {}, el('table', {},
+    d.attempts.length ? el('section#attempts.card', {}, el('div.table-wrap', {}, el('table', {},
       el('thead', {}, el('tr', {}, ['Student', 'Assessment', 'Attempt', 'Score', 'Result', 'Started', ''].map(h => el('th', { text: h })))),
       el('tbody', {}, d.attempts.map(a => el('tr', {},
         el('td', {}, el('b', { text: a.student_name }), el('div.tiny.muted', { text: a.roll_no || '' })),
@@ -953,8 +951,6 @@ export async function cmsAcademyEvaluationView({ query }) {
   const tab = query.tab === 'projects' ? 'projects' : 'assignments';
   const status = ['submitted', 'approved', 'revision_required', 'rejected', 'all'].includes(query.status) ? query.status : 'submitted';
   const qs = status === 'all' ? '' : `?status=${status}`;
-  const d = await api.get(`/academy/manage/${tab === 'projects' ? 'projects' : 'submissions'}${qs}`);
-  const items = tab === 'projects' ? d.projects : d.submissions;
   const statusSel = select('status', [['submitted', 'Waiting for review'], ['approved', 'Approved'], ['revision_required', 'Revision requested'], ['rejected', 'Not accepted'], ['all', 'Everything']], status);
   statusSel.addEventListener('change', () => navigate(`/cms/academy/evaluation?tab=${tab}&status=${statusSel.value}`));
   return el('div.page', {},
@@ -962,12 +958,14 @@ export async function cmsAcademyEvaluationView({ query }) {
     subnav('#/cms/academy/evaluation'),
     el('div.row.between.wrap', { style: { marginBottom: '14px' } },
       el('div.seg', {},
-        el('button', { type: 'button', class: tab === 'assignments' ? 'active' : '', text: 'Assignments', onclick: () => navigate(`/cms/academy/evaluation?status=${status}`) }),
-        el('button', { type: 'button', class: tab === 'projects' ? 'active' : '', text: 'Final projects', onclick: () => navigate(`/cms/academy/evaluation?tab=projects&status=${status}`) })),
+        el('button', { type: 'button', class: tab === 'assignments' ? 'active' : '', 'aria-pressed': String(tab === 'assignments'), text: 'Assignments', onclick: () => navigate(`/cms/academy/evaluation?status=${status}`) }),
+        el('button', { type: 'button', class: tab === 'projects' ? 'active' : '', 'aria-pressed': String(tab === 'projects'), text: 'Final projects', onclick: () => navigate(`/cms/academy/evaluation?tab=projects&status=${status}`) })),
       statusSel),
-    items.length
-      ? el('div.stack', {}, items.map(x => (tab === 'projects' ? projectReviewCard(x) : submissionReviewCard(x))))
-      : emptyState('inbox', status === 'submitted' ? 'Nothing waiting for review' : 'Nothing here', 'Submitted work appears here as students send it.')
+    listNow({
+      address: () => `/academy/manage/${tab === 'projects' ? 'projects' : 'submissions'}${qs}`, rows: tab === 'projects' ? 'projects' : 'submissions',
+      empty: () => emptyState('inbox', status === 'submitted' ? 'Nothing waiting for review' : 'Nothing here', 'Submitted work appears here as students send it.'),
+      draw: (items) => el('div.stack', {}, items.map(x => (tab === 'projects' ? projectReviewCard(x) : submissionReviewCard(x))))
+    })
   );
 }
 
@@ -1044,17 +1042,20 @@ export async function cmsAcademyCertificatesView({ query }) {
   const tab = ['issued', 'templates'].includes(query.tab) ? query.tab : 'requests';
   const status = ['pending', 'approved', 'rejected', 'cancelled', 'all'].includes(query.status) ? query.status : 'pending';
   const seg = el('div.seg', {},
-    el('button', { type: 'button', class: tab === 'requests' ? 'active' : '', text: 'Requests', onclick: () => navigate('/cms/academy/certificates') }),
-    el('button', { type: 'button', class: tab === 'issued' ? 'active' : '', text: 'Issued certificates', onclick: () => navigate('/cms/academy/certificates?tab=issued') }),
-    el('button', { type: 'button', class: tab === 'templates' ? 'active' : '', text: 'Templates and signatories', onclick: () => navigate('/cms/academy/certificates?tab=templates') }));
+    el('button', { type: 'button', class: tab === 'requests' ? 'active' : '', 'aria-pressed': String(tab === 'requests'), text: 'Requests', onclick: () => navigate('/cms/academy/certificates') }),
+    el('button', { type: 'button', class: tab === 'issued' ? 'active' : '', 'aria-pressed': String(tab === 'issued'), text: 'Issued certificates', onclick: () => navigate('/cms/academy/certificates?tab=issued') }),
+    el('button', { type: 'button', class: tab === 'templates' ? 'active' : '', 'aria-pressed': String(tab === 'templates'), text: 'Templates and signatories', onclick: () => navigate('/cms/academy/certificates?tab=templates') }));
   let body;
   if (tab === 'requests') {
-    const { requests } = await api.get(`/academy/manage/certificate-requests${status === 'all' ? '' : `?status=${status}`}`);
     const statusSel = select('status', [['pending', 'Pending'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['cancelled', 'Withdrawn'], ['all', 'All']], status);
     statusSel.addEventListener('change', () => navigate(`/cms/academy/certificates?status=${statusSel.value}`));
     body = el('div.stack', {},
       el('div.row.between.wrap', {}, seg, statusSel),
-      requests.length ? el('section.card', {}, el('div.table-wrap', {}, el('table', {},
+      listNow({
+        address: () => `/academy/manage/certificate-requests${status === 'all' ? '' : `?status=${status}`}`, rows: 'requests',
+        sorts: { Student: 'student', Course: 'course', Requested: 'requested', Status: 'status', 'Reviewed by': 'reviewer' },
+        empty: () => emptyState('award', status === 'pending' ? 'No requests waiting' : 'No requests', 'Students request a certificate once they meet every requirement. Courses set to issue automatically need no request.'),
+        draw: (requests, _, table) => el('section.card', {}, el('div.table-wrap', {}, el('table', table,
         el('thead', {}, el('tr', {}, ['Student', 'Course', 'Requested', 'Status', 'Reviewed by', ''].map(h => el('th', { text: h })))),
         el('tbody', {}, requests.map(r => el('tr', {},
           el('td', {}, el('b', { text: r.student_name }), el('div.tiny.muted', { text: [r.roll_no, r.department, r.batch_year].filter(Boolean).join(' · ') })),
@@ -1063,7 +1064,7 @@ export async function cmsAcademyCertificatesView({ query }) {
           el('td', {}, acBadge(r.status), r.certificate_code ? el('div.tiny.mono', { text: r.certificate_code }) : null),
           el('td', { text: r.reviewer_name || (r.status === 'approved' ? 'Issued automatically' : '—') }),
           el('td', {}, el('button.btn.btn-sm' + (r.status === 'pending' ? '.btn-primary' : ''), { type: 'button', text: r.status === 'pending' && can('approve_academy_certificates') ? 'Review' : 'View', onclick: () => requestDialog(r.id) }))))))))
-        : emptyState('award', status === 'pending' ? 'No requests waiting' : 'No requests', 'Students request a certificate once they meet every requirement. Courses set to issue automatically need no request.'));
+      }));
   } else if (tab === 'issued') {
     body = await issuedTab(query, seg);
   } else {
@@ -1080,7 +1081,7 @@ async function issuedTab(query, seg) {
   const params = new URLSearchParams({ tab: 'issued' });
   for (const k of ['q', 'status', 'course_id']) if (query[k]) params.set(k, query[k]);
   const api_q = new URLSearchParams(params); api_q.delete('tab');
-  const { certificates, totals, courses } = await api.get(`/academy/manage/certificates?${api_q}`);
+  const { totals, courses } = await api.get(`/academy/manage/certificates?${api_q}&page_size=10`);
   const go = (k, v) => { if (v) params.set(k, v); else params.delete(k); navigate(`/cms/academy/certificates?${params}`); };
   const q = input('q', { type: 'search', value: query.q || '', placeholder: 'Student name, student ID, certificate ID or course', 'aria-label': 'Search certificates' });
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter') go('q', q.value.trim()); });
@@ -1093,13 +1094,17 @@ async function issuedTab(query, seg) {
   return el('div.stack', {},
     el('div.row.between.wrap', {}, seg),
     el('div.kpis', {},
-      kpi({ glyph: 'award', label: 'Certificates issued', value: totals.total || 0, detail: 'All time', tone: 'amber' }),
-      kpi({ glyph: 'check-circle', label: 'Valid', value: totals.issued || 0, detail: 'Shown as valid when verified', tone: 'green' }),
-      kpi({ glyph: 'x', label: 'Revoked', value: totals.revoked || 0, detail: 'Shown as revoked when verified', tone: 'rose' }),
-      kpi({ glyph: 'shield', label: 'Public verifications', value: totals.verifications || 0, detail: 'Checks on the verification page' })),
+      kpi({ glyph: 'award', label: 'Certificates issued', value: totals.total || 0, detail: 'All time', tone: 'amber', href: listLink('certificates', { tab: 'issued' }), show: ['#issued', '.empty'] }),
+      kpi({ glyph: 'check-circle', label: 'Valid', value: totals.issued || 0, detail: 'Shown as valid when verified', tone: 'green', href: listLink('certificates', { tab: 'issued', status: 'issued' }), show: ['#issued', '.empty'] }),
+      kpi({ glyph: 'x', label: 'Revoked', value: totals.revoked || 0, detail: 'Shown as revoked when verified', tone: 'rose', href: listLink('certificates', { tab: 'issued', status: 'revoked' }), show: ['#issued', '.empty'] }),
+      kpi({ glyph: 'shield', label: 'Public verifications', value: totals.verifications || 0, detail: 'Checks on the verification page', show: ['#issued', '.empty'] })),
     el('div.ac-cert-filters', {}, el('div.ac-cert-search', {}, q, searchBtn), statusSel, courseSel,
       filtered ? el('button.btn.btn-ghost', { type: 'button', text: 'Clear', onclick: () => navigate('/cms/academy/certificates?tab=issued') }) : null),
-    certificates.length ? el('section.card', {}, el('div.table-wrap', {}, el('table.ac-cert-table', {},
+    listNow({
+      address: () => `/academy/manage/certificates?${api_q}`, rows: 'certificates',
+      sorts: { 'Certificate ID': 'code', Student: 'student', Course: 'course', Issued: 'issued', Status: 'status', Verified: 'verified' },
+      empty: () => emptyState('award', filtered ? 'No certificates match' : 'No certificates issued', filtered ? 'Try another name, student ID or certificate ID.' : 'Approved requests and automatic issues appear here.'),
+      draw: (certificates, _, table) => el('section#issued.card', {}, el('div.table-wrap', {}, el('table.ac-cert-table', table,
       el('thead', {}, el('tr', {}, ['Certificate ID', 'Student', 'Course', 'Issued', 'Status', 'Verified', ''].map(h => el('th', { text: h })))),
       el('tbody', {}, certificates.map(x => el('tr', {},
         el('td.mono.small', {}, x.certificate_code, x.is_demo ? el('div', {}, el('span.badge.badge-clay', { text: 'Demonstration' })) : null),
@@ -1113,7 +1118,7 @@ async function issuedTab(query, seg) {
           x.status === 'issued' ? downloadButton(x.certificate_code) : null,
           el('button.btn.btn-sm.btn-ghost', { type: 'button', onclick: () => checkDialog(x) }, icon('shield'), 'Check'),
           x.status === 'issued' && can('approve_academy_certificates') ? el('button.btn.btn-sm.btn-ghost', { type: 'button', text: 'Revoke', onclick: () => revokeDialog(x) }) : null))))))))
-      : emptyState('award', filtered ? 'No certificates match' : 'No certificates issued', filtered ? 'Try another name, student ID or certificate ID.' : 'Approved requests and automatic issues appear here.'));
+    }));
 }
 
 function downloadButton(code) {
@@ -1294,12 +1299,12 @@ export async function cmsAcademyReportsView({ query }) {
     head('Reports and analytics', 'Enrolment, progress, assessment and certificate figures. Export everything to Excel.', [courseSel, exportBtn]),
     subnav('#/cms/academy/reports'),
     el('div.kpis.six', {},
-      kpi({ glyph: 'users', label: 'Enrolled', value: s.enrolled, detail: `${s.self} self · ${s.assigned} assigned` }),
-      kpi({ glyph: 'play', label: 'Active', value: s.active, detail: `${s.dropped} left`, tone: 'teal' }),
-      kpi({ glyph: 'check-circle', label: 'Completed', value: s.completed, detail: `${s.completion_rate}% completion`, bar: s.completion_rate, tone: 'violet' }),
-      kpi({ glyph: 'gauge', label: 'Average progress', value: `${s.avg_progress}%`, bar: s.avg_progress, detail: 'Enrolled learners' }),
-      kpi({ glyph: 'award', label: 'Certificates', value: s.certificates, detail: 'Issued and valid', tone: 'amber' }),
-      kpi({ glyph: 'clipboard', label: 'Exam attempts', value: d.exams.reduce((n, x) => n + x.attempts, 0), detail: `${d.exams.reduce((n, x) => n + (x.passed || 0), 0)} passed`, tone: 'green' })),
+      kpi({ glyph: 'users', label: 'Enrolled', value: s.enrolled, detail: `${s.self} self · ${s.assigned} assigned`, href: listLink('enrollments', { course_id: courseId }) }),
+      kpi({ glyph: 'play', label: 'Active', value: s.active, detail: `${s.dropped} left`, tone: 'teal', href: listLink('enrollments', { course_id: courseId, status: 'active' }) }),
+      kpi({ glyph: 'check-circle', label: 'Completed', value: s.completed, detail: `${s.completion_rate}% completion`, bar: s.completion_rate, tone: 'violet', href: listLink('enrollments', { course_id: courseId, status: 'completed' }) }),
+      kpi({ glyph: 'gauge', label: 'Average progress', value: `${s.avg_progress}%`, bar: s.avg_progress, detail: 'Enrolled learners', show: 'Learners' }),
+      kpi({ glyph: 'award', label: 'Certificates', value: s.certificates, detail: 'Issued and valid', tone: 'amber', href: listLink('certificates', { tab: 'issued', status: 'issued', course_id: courseId }) }),
+      kpi({ glyph: 'clipboard', label: 'Exam attempts', value: d.exams.reduce((n, x) => n + x.attempts, 0), detail: `${d.exams.reduce((n, x) => n + (x.passed || 0), 0)} passed`, tone: 'green', href: listLink('assessments', { course_id: courseId, kind: 'exam' }) })),
     el('div.dash', {},
       d.departments.length
         ? chartCard({

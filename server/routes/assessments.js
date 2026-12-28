@@ -6,6 +6,7 @@ const { checkBody } = require('../utils/validate');
 const { notify, notifyRole } = require('../utils/notify');
 const { logActivity } = require('../utils/activity');
 const { buildAssessmentReportPdf, buildXlsx } = require('../utils/export');
+const { readPage, paging } = require('../utils/paginate');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -264,6 +265,7 @@ router.delete('/categories/:id', requirePermission('manage_assessments'), (req, 
    ========================================================================== */
 router.get('/questions', requireRole('officer', 'admin'), (req, res) => {
   const { category_id, subject, difficulty, q } = req.query;
+  const p = readPage(req.query);
   const where = ['q.is_active = 1'];
   const params = [];
 
@@ -276,14 +278,17 @@ router.get('/questions', requireRole('officer', 'admin'), (req, res) => {
     params.push(like, like, like);
   }
 
+  const cut = p
+    ? paging(p, db.prepare(`SELECT COUNT(*) c FROM questions q JOIN assessment_categories c ON c.id = q.category_id WHERE ${where.join(' AND ')}`).get(...params).c)
+    : { limit: 500, offset: 0 };
   const rows = db.prepare(`
     SELECT q.*, c.name AS category_name
     FROM questions q
     JOIN assessment_categories c ON c.id = q.category_id
     WHERE ${where.join(' AND ')}
     ORDER BY q.created_at DESC, q.id DESC
-    LIMIT 500
-  `).all(...params);
+    LIMIT ? OFFSET ?
+  `).all(...params, cut.limit, cut.offset);
 
   const ids = rows.map(r => r.id);
   const optMap = new Map();
@@ -300,7 +305,7 @@ router.get('/questions', requireRole('officer', 'admin'), (req, res) => {
 
   const questions = rows.map(r => ({ ...r, options: optMap.get(r.id) || [] }));
   const subjects = db.prepare('SELECT DISTINCT subject FROM questions WHERE is_active = 1 ORDER BY subject ASC').all().map(s => s.subject);
-  res.json({ questions, subjects });
+  res.json({ questions, subjects, paging: cut.info });
 });
 
 function saveQuestionWithOptions({ category_id, subject, difficulty, question_text, marks, explanation, options }, userId, existingId = null) {

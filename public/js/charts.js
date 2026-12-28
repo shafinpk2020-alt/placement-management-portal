@@ -52,6 +52,8 @@ function niceMax(v) {
 function tooltip(wrap) {
   const node = el('div.chart-tip', { 'aria-hidden': 'true' });
   wrap.append(node);
+  // A new size leaves the old position outside the chart, where it would widen the page.
+  new ResizeObserver(() => { node.classList.remove('on'); node.style.left = '0'; }).observe(wrap);
   return {
     show(x, y, title, rows) {
       node.replaceChildren(
@@ -177,9 +179,40 @@ function figuresTable({ head, rows }) {
   ));
 }
 
-/** Headline figure with its icon. tone: blue | teal | amber | violet | green */
-export function kpi({ glyph, label, value, detail, tone = 'blue', href, bar }) {
-  return el(href ? 'a.kpi' : 'div.kpi', { href },
+let unmark = 0;
+/** Scrolls to the first section found on this page and marks it for a moment.
+    Each target is a section heading, or a selector starting with # or a dot. */
+export function jumpTo(from, targets) {
+  const page = from.closest('.page') || document;
+  for (const t of [targets].flat()) {
+    const hit = /^[#.]/.test(t) ? page.querySelector(t) : [...page.querySelectorAll('h2, h3')].find(h => h.textContent.trim() === t);
+    if (!hit) continue;
+    const box = /^H\d$/.test(hit.tagName) ? hit.closest('.card, section') || hit : hit;
+    clearTimeout(unmark);
+    page.querySelectorAll('.kpi-target').forEach(x => x.classList.remove('kpi-target'));
+    box.classList.add('kpi-target');
+    box.tabIndex = -1;
+    box.focus({ preventScroll: true });
+    box.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    unmark = setTimeout(() => box.classList.remove('kpi-target'), 1800);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Headline figure with its icon. tone: blue | teal | amber | violet | green
+ * Every card should lead somewhere: `href` opens a page, `show` goes to the
+ * section of this page behind the figure (see jumpTo), `onclick` does its own
+ * thing. With both, `show` is used when the link is the page already open.
+ */
+export function kpi({ glyph, label, value, detail, tone = 'blue', href, show, onclick, bar }) {
+  const press = onclick || (show ? (e) => {
+    if (href && location.hash !== href) return;
+    e.preventDefault();
+    jumpTo(e.currentTarget, show);
+  } : null);
+  return el(href ? 'a.kpi' : press ? 'button.kpi' : 'div.kpi', { href, type: !href && press ? 'button' : null, onclick: press },
     el('div.kpi-top', {}, el('span.k', { text: label }), el(`span.kpi-ico.${tone}`, {}, icon(glyph))),
     el('div.v', { text: String(value) }),
     bar !== undefined ? el('div.kpi-bar', { 'aria-hidden': 'true' }, el('span', { style: { width: `${Math.max(0, Math.min(100, bar))}%` } })) : null,
@@ -456,23 +489,27 @@ export function histogram(values, { step = 1, min, max, format = String, unit = 
  * Ordered stages that can only shrink. stages: [{ label, count }]
  * Each band tapers to the next, and the tooltip says how many carried on.
  */
-export function funnelChart(stages, { describe = 'Funnel', unit = 'applications' } = {}) {
+/* straight: bands keep their own width, for steps where a later one can be larger or missing (count: null).
+   A stage may bring its own share (null for none) and tooltip lines. */
+export function funnelChart(stages, { describe = 'Funnel', unit = 'applications', straight = false } = {}) {
   const first = stages[0].count || 1;
-  const wrap = el('div.funnel.chart.enter', { role: 'group', 'aria-label': describe });
+  const wrap = el(`div.funnel.chart.enter${straight ? '.straight' : ''}`, { role: 'group', 'aria-label': describe });
   const tip = tooltip(wrap);
   const widthOf = (n) => Math.max(2.5, (n / first) * 100);
   stages.forEach((s, i) => {
     const a = widthOf(s.count) / 2;
-    const b = widthOf((stages[i + 1] || s).count) / 2;
-    const color = `var(--ramp-${i + 1})`;
-    const band = el('span.funnel-band', {}, el('span.funnel-shape', {
+    const b = straight ? a : widthOf((stages[i + 1] || s).count) / 2;
+    const color = `var(--ramp-${stages.length > 5 ? Math.ceil(((i + 1) / stages.length) * 5) : i + 1})`;
+    const part = 'share' in s ? s.share : share(s.count, first);
+    const band = el('span.funnel-band', {}, s.count === null ? null : el('span.funnel-shape', {
       style: { background: color, '--i': i, clipPath: `polygon(${50 - a}% 0, ${50 + a}% 0, ${50 + b}% 100%, ${50 - b}% 100%)` }
     }));
     const row = el('div.funnel-row', {},
       el('span.funnel-label', { text: s.label }), band,
-      el('span.funnel-val', {}, el('b', { text: num(s.count) }), el('small', { text: `${share(s.count, first)}%` })));
-    const lines = [{ value: num(s.count), label: unit, color }];
-    if (i) {
+      el('span.funnel-val', {}, s.count === null ? el('small.funnel-none', { text: 'Not recorded' }) : el('b', { text: num(s.count) }),
+        part === null ? null : el('small', { text: `${Math.round(part)}%` })));
+    const lines = s.lines || [{ value: num(s.count), label: unit, color }];
+    if (i && !s.lines) {
       lines.push({ value: `${share(s.count, stages[i - 1].count)}%`, label: `of those ${stages[i - 1].label.toLowerCase()}` });
       if (i > 1) lines.push({ value: `${share(s.count, first)}%`, label: `of all ${unit}` });
     }

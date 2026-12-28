@@ -6,20 +6,19 @@ const { notifyRole, notify } = require('../utils/notify');
 const { logActivity } = require('../utils/activity');
 const { DEPARTMENTS, PROGRAMMES, COLLEGE } = require('../config');
 const { cleanName, cleanText, cleanUrl } = require('../utils/validate');
+const { APPLICATION_ROWS, countApplications } = require('../utils/placementStats');
 
 /* ================= Company / recruiter profile ===================== */
 const company = express.Router();
 
 company.get('/me', requireAuth, requireRole('recruiter'), (req, res) => {
   const c = db.prepare('SELECT * FROM companies WHERE owner_id = ?').get(req.user.id);
+  const n = countApplications(db.prepare(`${APPLICATION_ROWS} WHERE d.company_id = ?`).all(c?.id || 0));
   const stats = {
     drives: db.prepare('SELECT COUNT(*) c FROM drives WHERE company_id = ?').get(c?.id || 0).c,
     open: db.prepare("SELECT COUNT(*) c FROM drives WHERE company_id = ? AND status = 'open'").get(c?.id || 0).c,
-    applicants: db.prepare(`SELECT COUNT(*) c FROM applications a
-                            JOIN drives d ON d.id = a.drive_id WHERE d.company_id = ?`).get(c?.id || 0).c,
-    hired: db.prepare(`SELECT COUNT(*) c FROM applications a
-                       JOIN drives d ON d.id = a.drive_id
-                       WHERE d.company_id = ? AND a.status = 'hired'`).get(c?.id || 0).c
+    applicants: n.applications, // kept under its old name; it has always counted applications
+    hired: n.hired
   };
   res.json({ company: c, stats });
 });
@@ -195,10 +194,9 @@ meta.get('/', (_req, res) => {
   const batches = [];
   const y = new Date().getFullYear();
   for (let i = y + 4; i >= y - 4; i--) batches.push(String(i));
-  // The demo sign-in shortcuts appear only in development, and can be turned
-  // off there too with SHOW_DEMO_LOGINS=0 (BUG-029).
-  const demoLogins = process.env.NODE_ENV !== 'production' && process.env.SHOW_DEMO_LOGINS !== '0';
-  res.json({ departments: DEPARTMENTS, programmes: PROGRAMMES, batches, college: COLLEGE, demo_logins: demoLogins });
+  res.json({ departments: DEPARTMENTS, programmes: PROGRAMMES, batches, college: COLLEGE,
+    community: true, // MESKC CONNECT is running, so the menu may show it
+    event_sections: db.prepare('SELECT slug, name, track, icon, description FROM event_categories WHERE is_active = 1 ORDER BY sort_order, id').all() });
 });
 
 module.exports = { company, notifications, announcements, meta };

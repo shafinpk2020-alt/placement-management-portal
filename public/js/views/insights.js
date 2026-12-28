@@ -5,7 +5,7 @@
    behaves the same wherever it appears.
    ========================================================================== */
 import { api } from '../api.js';
-import { el, icon, relative, emptyState, STATUS_STYLE } from '../ui.js';
+import { el, icon, relative, dateTime, emptyState, STATUS_STYLE } from '../ui.js';
 import {
   chartCard, donutChart, barChart, groupedColumns, lineChart, histogram, histogramBins,
   funnelChart, radarChart, scatterChart, progressRows, fillMonthRows, COLOR
@@ -32,6 +32,21 @@ export function insightsUnavailable() {
   return el('div.notice.notice-info', {
     text: 'The charts could not load. If the portal was updated while the server was running, restart the server and refresh this page.'
   });
+}
+
+/**
+ * Says when the figures were counted, and how many of the records behind them
+ * are demonstrations. Nobody may take demonstration data for college results.
+ */
+export function dataNote(d, { action } = {}) {
+  if (!d?.generated_at) return null;
+  const q = d.data_quality || {};
+  const parts = [['students', 'student record'], ['applications', 'application'], ['drives', 'drive']]
+    .filter(([k]) => q[k]?.demo).map(([k, one]) => `${q[k].demo} of ${plural(q[k].total, one)}`);
+  return el('div.data-note', {},
+    parts.length ? el('span.badge.badge-ochre', { text: 'Demo data' }) : null,
+    parts.length ? el('span.data-text', {}, `Counted here: ${parts.join(', ')} ${q.has_demo && parts.length === 1 && /^1 of/.test(parts[0]) ? 'is' : 'are'} demonstration data. These are not verified college results. `, action || null) : null,
+    el('span.data-when', {}, 'Last updated ', el('time', { datetime: d.generated_at, text: dateTime(d.generated_at) })));
 }
 
 /* ------------------------------------------------------------ the charts */
@@ -82,18 +97,21 @@ export function departmentCard(d, { span, limit, onSelect, action } = {}) {
 }
 
 export function companyCard(d, { span, limit, onSelect } = {}) {
-  const withOffers = d.by_company.filter(c => c.offered + c.hired > 0);
+  const past = (c) => Math.max(0, (c.offers ?? 0) - c.offered - c.hired);     // declined, or closed after the offer
+  const withOffers = d.by_company.filter(c => c.offered + c.hired + past(c) > 0);
   const rows = limit ? withOffers.slice(0, limit) : withOffers;
   const series = [{ label: 'Hired', color: COLOR.hired }, { label: 'Offer awaiting reply', color: COLOR.offered }];
+  const closed = withOffers.some(past);
+  if (closed) series.push({ label: 'Declined or closed', color: COLOR.off });
   return chartCard({
     title: 'Job offers by company', hint: 'Offers each company has made so far', span,
     empty: rows.length ? null : { icon: 'handshake', title: 'No offers yet', text: 'Companies appear here once they release an offer.' },
     chart: rows.length ? barChart(rows.map(c => ({
-      label: c.label, mark: companyLogo(c.label, c.logo, 'span.logo-chip.logo-chip-xs', 96), values: [c.hired, c.offered], note: plural(c.applications, 'application'),
+      label: c.label, mark: companyLogo(c.label, c.logo, 'span.logo-chip.logo-chip-xs', 96), values: closed ? [c.hired, c.offered, past(c)] : [c.hired, c.offered], note: plural(c.applications, 'application'),
       onSelect: onSelect ? () => onSelect(c.id) : undefined
     })), { series, describe: 'Job offers by company' }) : null,
     keys: series,
-    table: { head: ['Company', 'Applications', 'Offers pending', 'Hired'], rows: d.by_company.map(c => [c.label, c.applications, c.offered, c.hired]) }
+    table: { head: ['Company', 'Applications', 'Offers made', 'Offers pending', 'Hired'], rows: d.by_company.map(c => [c.label, c.applications, c.offered + c.hired + past(c), c.offered, c.hired]) }
   });
 }
 
@@ -203,9 +221,9 @@ export function yearCard(d, span) {
   const missing = d.by_year.find(r => r.label === 'Not set');
   const series = [{ label: 'Registered', color: COLOR.students }, { label: 'Placed', color: COLOR.placed }];
   return chartCard({
-    title: 'Placement by academic year', hint: 'Registered and placed students in each graduating batch', span,
+    title: 'Placement by graduating batch', hint: 'Registered and placed students in each graduating batch', span,
     empty: rows.length ? null : { icon: 'calendar', title: 'No batches on record', text: 'Batches appear once students add their graduating year.' },
-    chart: rows.length ? groupedColumns(rows.map(r => ({ label: `Batch ${r.label}`, values: [r.total, r.placed], note: `${r.rate}% placed` })), { series, describe: 'Placement by academic year' }) : null,
+    chart: rows.length ? groupedColumns(rows.map(r => ({ label: `Batch ${r.label}`, values: [r.total, r.placed], note: `${r.rate}% placed` })), { series, describe: 'Placement by graduating batch' }) : null,
     keys: series,
     foot: missing ? el('span', { text: `${plural(missing.total, 'student')} without a batch year ${missing.total === 1 ? 'is' : 'are'} not shown.` }) : null,
     table: { head: ['Batch', 'Registered', 'Placed', 'Rate'], rows: d.by_year.map(r => [r.label, r.total, r.placed, `${r.rate}%`]) }

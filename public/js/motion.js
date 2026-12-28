@@ -131,13 +131,13 @@ const GLIDE = 420;
 
 function activeBox() {
   const a = document.querySelector('.sidebar .nav a.active');
-  if (!a || phone.matches) return null;
+  if (!a || phone.matches || !a.offsetHeight || a.closest('[inert]')) return null;
   return { top: a.offsetTop, left: a.offsetLeft, slim: !!window.portalMenu?.isSlim?.(), scroll: a.closest('.nav').scrollTop };
 }
 
 function slide(side) {
   const a = side.querySelector('.nav a.active');
-  if (!a || phone.matches) { from = null; return; }
+  if (!a || phone.matches || !a.offsetHeight || a.closest('[inert]')) { from = null; return; }
   const href = a.getAttribute('href');
   const now = performance.now();
   if (glide && glide.href === href && now - glide.start < GLIDE) {

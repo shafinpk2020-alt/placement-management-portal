@@ -3,6 +3,7 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { getOfficerPermissions } = require('../utils/activity');
+const { readPage, paging } = require('../utils/paginate');
 
 const router = express.Router();
 router.use(requireAuth, requireRole('officer', 'admin'));
@@ -68,6 +69,7 @@ router.get('/dashboard', (req, res) => {
   `).all();
 
   res.json({
+    generated_at: new Date().toISOString(),
     total_students: totalStudents,
     total_career_resources: totalResources,
     total_published_learning_materials: publishedResources + publishedLinks + publishedGuides + publishedRoadmaps,
@@ -107,15 +109,17 @@ router.get('/dashboard', (req, res) => {
 });
 
 router.get('/activities', (req, res) => {
-  const limit = Math.min(200, Math.max(10, Number(req.query.limit || 50)));
+  const p = readPage(req.query);
+  const cut = p ? paging(p, count('SELECT COUNT(*) c FROM officer_activity_logs'))
+    : { limit: Math.min(200, Math.max(10, Number(req.query.limit) || 50)), offset: 0 };
   const rows = db.prepare(`
     SELECT l.*, u.name AS actor_name, u.email AS actor_email
     FROM officer_activity_logs l
     LEFT JOIN users u ON u.id = l.actor_id
     ORDER BY l.created_at DESC, l.id DESC
-    LIMIT ?
-  `).all(limit);
-  res.json({ activities: rows });
+    LIMIT ? OFFSET ?
+  `).all(cut.limit, cut.offset);
+  res.json({ activities: rows, paging: cut.info });
 });
 
 module.exports = router;

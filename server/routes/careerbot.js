@@ -1,5 +1,6 @@
 'use strict';
 const express = require('express');
+const fs = require('fs');
 const rateLimit = require('express-rate-limit');
 const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
@@ -15,6 +16,7 @@ const router = express.Router();
 const careerBotLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 45,
+  keyGenerator: (req) => `user:${req.user.id}`, // a whole computer lab can share one address
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Too many CareerBot requests. Please wait a moment and try again.' }
@@ -154,6 +156,8 @@ router.post('/conversations/:id/messages', async (req, res, next) => {
 
     const requestedLang = ['en', 'ml', 'manglish'].includes(req.body?.language) ? req.body.language : conv.language;
     const effectiveLang = detectLanguage(text, requestedLang);
+    const history = db.prepare("SELECT sender, message_text, intent FROM chatbot_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 7").all(conv.id).reverse()
+      .filter(m => m.intent !== 'greeting').slice(-6).map(m => ({ from: m.sender === 'user' ? 'student' : 'you', text: m.message_text.slice(0, 600) }));
 
     const userMsgInfo = db.prepare(`
       INSERT INTO chatbot_messages (conversation_id, student_id, sender, language, message_text, intent, metadata_json)
@@ -164,7 +168,8 @@ router.post('/conversations/:id/messages', async (req, res, next) => {
       studentId: req.user.id,
       conversation: conv,
       userText: text,
-      requestedLang
+      requestedLang,
+      history
     });
 
     const botMsgInfo = db.prepare(`
@@ -189,7 +194,7 @@ router.post('/conversations/:id/messages', async (req, res, next) => {
       UPDATE chatbot_conversations
       SET title = ?, language = ?, context_json = ?, updated_at = datetime('now')
       WHERE id = ? AND student_id = ?
-    `).run(nextTitle, result.lang, JSON.stringify(result.nextContext || {}), conv.id, req.user.id);
+    `).run(nextTitle, requestedLang, JSON.stringify(result.nextContext || {}), conv.id, req.user.id);
 
     const userMsg = db.prepare('SELECT * FROM chatbot_messages WHERE id = ?').get(userMsgInfo.lastInsertRowid);
     const botMsg = db.prepare('SELECT * FROM chatbot_messages WHERE id = ?').get(botMsgInfo.lastInsertRowid);
@@ -217,12 +222,18 @@ router.post('/resume-analyze', (req, res) => {
       return res.status(404).json({ error: 'Conversation not found.' });
     }
 
-    const ats = analyzeResumeAts(req.user.id, {
-      filePath: file ? file.path : null,
-      fileName: file ? file.originalname : null,
-      rawText,
-      lang
-    });
+    let ats;
+    try {
+      ats = analyzeResumeAts(req.user.id, {
+        filePath: file ? file.path : null,
+        fileName: file ? file.originalname : null,
+        rawText,
+        lang
+      });
+    } finally {
+      if (file) fs.unlink(file.path, () => {}); // read once, never kept
+    }
+    if (ats.error) return res.status(422).json({ error: ats.error });
 
     if (conv) {
       const userPrompt = file
@@ -242,7 +253,7 @@ router.post('/resume-analyze', (req, res) => {
         req.user.id,
         lang,
         ats.summary,
-        JSON.stringify({ card_type: 'ats_analysis', ats })
+        JSON.stringify({ card_type: 'ats_analysis', ats, source: 'portal', choices: [{ label: 'Full report', href: '#/career/resume-analysis' }] })
       );
 
       db.prepare("UPDATE chatbot_conversations SET updated_at = datetime('now') WHERE id = ?").run(conv.id);

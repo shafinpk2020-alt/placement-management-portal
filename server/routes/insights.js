@@ -15,17 +15,18 @@ const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { extractDriveRequirements, canonicalSkill } = require('../utils/recommender');
 const { waitingForStudent } = require('../utils/interviewSlots');
+const { closeExpiredDrives } = require('../utils/driveLifecycle');
+const {
+  DRIVE_IS_DEMO, APPLICATION_ROWS, progressOf, countApplications, funnel, monthly,
+  salaryStats, dataQuality, rate
+} = require('../utils/placementStats'); // what every figure means
+const { FilterError, parseFilters, select, conversion, compareYears, yearsOnRecord } = require('../utils/placementAnalytics');
 
 const router = express.Router();
 router.use(requireAuth);
 
 /* ------------------------------------------------------------- helpers */
 const csv = (v) => String(v || '').split(/[,;\n|]+/).map(x => x.trim()).filter(Boolean);
-const round1 = (n) => Math.round(n * 10) / 10;
-
-/** The stages an application can climb, in order. */
-const STAGES = ['applied', 'shortlisted', 'in_process', 'offered', 'hired'];
-const LIVE_DRIVES = "('open','closed','completed')";
 
 function tally(rows, keyOf, by = () => 1) {
   const out = new Map();
@@ -37,54 +38,6 @@ function tally(rows, keyOf, by = () => 1) {
 }
 
 const toRows = (map) => [...map].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
-
-/**
- * How many applications got at least as far as each stage. A rejected or
- * withdrawn application still counts for the stages it had reached, which is
- * recorded in application_events.
- */
-function funnel(apps) {
-  const ids = new Set(apps.map(a => a.id));
-  const furthest = new Map(apps.map(a => [a.id, Math.max(0, STAGES.indexOf(a.status))]));
-  for (const e of db.prepare('SELECT application_id, to_status FROM application_events').all()) {
-    if (!ids.has(e.application_id)) continue;
-    const at = STAGES.indexOf(e.to_status);
-    if (at > furthest.get(e.application_id)) furthest.set(e.application_id, at);
-  }
-  // An offer the student turned down was still an offer.
-  for (const a of apps) if (a.status === 'declined') furthest.set(a.id, Math.max(furthest.get(a.id), STAGES.indexOf('offered')));
-  return STAGES.map((key, i) => ({ key, count: [...furthest.values()].filter(v => v >= i).length }));
-}
-
-/** Applications received, offers made and students hired in each month. */
-function monthly(apps) {
-  const ids = new Set(apps.map(a => a.id));
-  const months = new Map();
-  const add = (when, key) => {
-    const m = String(when || '').slice(0, 7);
-    if (!/^\d{4}-\d{2}$/.test(m)) return;
-    if (!months.has(m)) months.set(m, { label: m, applications: 0, offers: 0, hires: 0 });
-    months.get(m)[key] += 1;
-  };
-  apps.forEach(a => add(a.applied_at, 'applications'));
-
-  const first = { offered: new Map(), hired: new Map() };
-  for (const e of db.prepare(`
-    SELECT application_id, to_status, created_at FROM application_events
-    WHERE to_status IN ('offered','hired') ORDER BY created_at ASC, id ASC`).all()) {
-    if (ids.has(e.application_id) && !first[e.to_status].has(e.application_id)) {
-      first[e.to_status].set(e.application_id, e.created_at);
-    }
-  }
-  for (const a of apps) {
-    // A hire that skipped the offer step still means an offer was made.
-    const offered = first.offered.get(a.id) || first.hired.get(a.id)
-      || (['offered', 'hired', 'declined'].includes(a.status) ? a.updated_at : null);
-    if (offered) add(offered, 'offers');
-    if (a.status === 'hired') add(first.hired.get(a.id) || a.updated_at, 'hires');
-  }
-  return [...months.values()].sort((x, y) => x.label.localeCompare(y.label));
-}
 
 /** Skills students list, beside how often drives ask for the same skill. */
 function skills(students, drives) {
@@ -112,20 +65,6 @@ function skills(students, drives) {
     .slice(0, 16);
 }
 
-function salaryStats(values) {
-  if (!values.length) return { count: 0, highest: 0, average: 0, median: 0, lowest: 0, values: [] };
-  const v = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(v.length / 2);
-  return {
-    count: v.length,
-    highest: v[v.length - 1],
-    lowest: v[0],
-    average: Math.round((v.reduce((x, y) => x + y, 0) / v.length) * 100) / 100,
-    median: v.length % 2 ? v[mid] : Math.round(((v[mid - 1] + v[mid]) / 2) * 100) / 100,
-    values: v
-  };
-}
-
 /** Pipeline movements, with same-day moves on one drive rolled into one line. */
 function activity(apps, limit = 10) {
   const byId = new Map(apps.map(a => [a.id, a]));
@@ -145,59 +84,25 @@ function activity(apps, limit = 10) {
   return [...groups.values()];
 }
 
-const APPLICATION_ROWS = `
-  SELECT a.id, a.drive_id, a.student_id, a.status, a.applied_at, a.updated_at,
-         d.title, d.company_id, d.openings, c.name AS company_name, c.logo_url AS company_logo
-  FROM applications a
-  JOIN drives d ON d.id = a.drive_id
-  JOIN companies c ON c.id = d.company_id`;
-
 /* ------------------------------------------------------------------ */
 /* GET /api/insights/placement                                         */
 /*   ?year=2026&department=Physics&company=3&status=placed|not_placed  */
+/*   &academic_year=2026-27, or &from=2026-06-01&to=2026-12-31        */
+/*   &job=12 one drive                                               */
+/*   &records=real|demo leaves demonstration records out, or shows them alone */
 /* ------------------------------------------------------------------ */
 router.get('/placement', requireRole('admin', 'officer'), (req, res) => {
-  const f = {
-    year: /^\d{4}$/.test(req.query.year || '') ? Number(req.query.year) : null,
-    department: String(req.query.department || '').trim() || null,
-    company: Number(req.query.company) || null,
-    status: ['placed', 'not_placed'].includes(req.query.status) ? req.query.status : null
-  };
+  closeExpiredDrives(); // so no drive past its deadline is counted as open
+  let sel;
+  try { sel = select(parseFilters(req.query)); } catch (e) {
+    if (e instanceof FilterError) return res.status(e.status).json({ error: e.message });
+    throw e;
+  }
+  const { filters: f, company, everyone, students, apps, drives, isPlaced, placed, progress } = sel;
+  const { companies } = sel.data;
+  const narrowed = Boolean(f.year || f.department || f.status || f.records || sel.dated || f.job);
 
-  const everyone = db.prepare(`
-    SELECT s.user_id AS id, s.department, s.batch_year, s.cgpa, s.skills,
-           s.placed, s.placed_company, s.placed_package
-    FROM students s JOIN users u ON u.id = s.user_id
-    WHERE u.role = 'student' AND u.status = 'active'`).all();
-  const companies = db.prepare('SELECT id, name, industry FROM companies ORDER BY name').all();
-  const company = f.company ? companies.find(c => c.id === f.company) : null;
-  if (f.company && !company) return res.status(404).json({ error: 'That company is not registered.' });
-
-  let apps = db.prepare(APPLICATION_ROWS).all();
-  if (company) apps = apps.filter(a => a.company_id === company.id);
-
-  // With a company chosen, "students" means the people who applied to it or
-  // were placed there, and "placed" means placed at that company.
-  const isPlaced = (s) => s.placed === 1 && (!company || s.placed_company === company.name);
-  const applicants = new Set(apps.map(a => a.student_id));
-  const students = everyone.filter(s =>
-    (!f.year || s.batch_year === f.year)
-    && (!f.department || s.department === f.department)
-    && (!company || applicants.has(s.id) || isPlaced(s))
-    && (!f.status || (f.status === 'placed') === isPlaced(s)));
-  const ids = new Set(students.map(s => s.id));
-  const narrowed = Boolean(f.year || f.department || f.status);
-  apps = apps.filter(a => ids.has(a.student_id));
-
-  const allows = (list, value) => !value || !csv(list).length || csv(list).map(x => x.toLowerCase()).includes(String(value).toLowerCase());
-  const drives = db.prepare(`
-    SELECT d.*, c.name AS company_name, c.industry AS company_industry
-    FROM drives d JOIN companies c ON c.id = d.company_id
-    WHERE d.status IN ${LIVE_DRIVES} ORDER BY d.created_at DESC, d.id DESC`).all()
-    .filter(d => (!company || d.company_id === company.id)
-      && allows(d.allowed_batches, f.year) && allows(d.allowed_departments, f.department));
-
-  const placed = students.filter(isPlaced);
+  const counts = countApplications(apps, progress);
   const group = (keyOf) => {
     const out = new Map();
     for (const s of students) {
@@ -206,17 +111,18 @@ router.get('/placement', requireRole('admin', 'officer'), (req, res) => {
       out.get(k).total += 1;
       if (isPlaced(s)) out.get(k).placed += 1;
     }
-    return [...out.values()].map(r => ({ ...r, rate: Math.round((r.placed / r.total) * 100) }));
+    return [...out.values()].map(r => ({ ...r, rate: rate(r.placed, r.total) }));
   };
 
-  const perCompany = new Map();
+  const byCompany = new Map();
   for (const a of apps) {
-    if (!perCompany.has(a.company_id)) perCompany.set(a.company_id, { id: a.company_id, label: a.company_name, logo: a.company_logo, applications: 0, offered: 0, hired: 0 });
-    const row = perCompany.get(a.company_id);
-    row.applications += 1;
-    if (a.status === 'offered') row.offered += 1;
-    if (a.status === 'hired') row.hired += 1;
+    if (!byCompany.has(a.company_id)) byCompany.set(a.company_id, []);
+    byCompany.get(a.company_id).push(a);
   }
+  const perCompany = [...byCompany].map(([id, own]) => {
+    const n = countApplications(own, progress);
+    return { id, label: own[0].company_name, logo: own[0].company_logo, applications: n.applications, offers: n.offers, offered: n.offers_pending, hired: n.hired_applications, hired_students: n.hired };
+  });
   const perDrive = new Map();
   for (const a of apps) {
     if (!perDrive.has(a.drive_id)) perDrive.set(a.drive_id, { applications: 0, in_play: 0, offered: 0, hired: 0 });
@@ -233,24 +139,27 @@ router.get('/placement', requireRole('admin', 'officer'), (req, res) => {
     options: {
       years: [...new Set(everyone.map(s => s.batch_year).filter(Boolean))].sort(),
       departments: [...new Set(everyone.map(s => s.department).filter(Boolean))].sort(),
-      companies: companies.map(c => ({ id: c.id, name: c.name }))
+      companies: companies.map(c => ({ id: c.id, name: c.name })),
+      academic_years: yearsOnRecord(sel.data, f.records),
+      jobs: sel.data.drives.filter(d => !company || d.company_id === company.id).map(d => ({ id: d.id, title: d.title, company: d.company_name }))
     },
+    undated_placed: sel.undated,
+    conversion: conversion(apps, progress),
     kpis: {
       students: students.length,
       placed: placed.length,
-      rate: students.length ? round1((placed.length / students.length) * 100) : 0,
+      rate: rate(placed.length, students.length),
       companies: company ? 1 : companies.length,
       open_drives: drives.filter(d => d.status === 'open').length,
-      applications: apps.length,
-      applicants: new Set(apps.map(a => a.student_id)).size,
-      offers: apps.filter(a => ['offered', 'hired'].includes(a.status)).length
+      ...counts
     },
-    salary: salaryStats(placed.map(s => Number(s.placed_package)).filter(n => n > 0)),
+    data_quality: dataQuality({ students, apps, drives }),
+    salary: salaryStats(placed.map(s => s.placed_package)),
     by_department: group(s => s.department || 'Not set').sort((a, b) => b.placed - a.placed || b.rate - a.rate || b.total - a.total),
     by_year: group(s => (s.batch_year ? String(s.batch_year) : 'Not set')).sort((a, b) => a.label.localeCompare(b.label)),
-    monthly: monthly(apps),
-    by_company: [...perCompany.values()].sort((a, b) => (b.offered + b.hired) - (a.offered + a.hired) || b.applications - a.applications),
-    funnel: funnel(apps),
+    monthly: monthly(apps, progress),
+    by_company: perCompany.sort((a, b) => b.offers - a.offers || b.applications - a.applications),
+    funnel: funnel(apps, progress),
     by_status: toRows(tally(apps, a => a.status)),
     skills: skills(students, drives),
     academic: students.filter(s => Number(s.cgpa) > 0).map(s => ({
@@ -270,13 +179,29 @@ router.get('/placement', requireRole('admin', 'officer'), (req, res) => {
 });
 
 /* ------------------------------------------------------------------ */
+/* GET /api/insights/compare  ?academic_year=2026-27, and the filters  */
+/*   above except dates and placement status                           */
+/* ------------------------------------------------------------------ */
+router.get('/compare', requireRole('admin', 'officer'), (req, res) => {
+  try {
+    const f = parseFilters(req.query);
+    if (f.from || f.to) throw new FilterError('The comparison takes an academic year, not dates.');
+    res.json({ generated_at: new Date().toISOString(), ...compareYears(f) });
+  } catch (e) {
+    if (e instanceof FilterError) return res.status(e.status).json({ error: e.message });
+    throw e;
+  }
+});
+
+/* ------------------------------------------------------------------ */
 /* GET /api/insights/recruiter  ?drive=12                              */
 /* ------------------------------------------------------------------ */
 router.get('/recruiter', requireRole('recruiter'), (req, res) => {
+  closeExpiredDrives();
   const company = db.prepare('SELECT id, name FROM companies WHERE owner_id = ?').get(req.user.id);
   if (!company) return res.status(404).json({ error: 'No company profile is linked to this account.' });
 
-  const drives = db.prepare('SELECT id, title, status, openings FROM drives WHERE company_id = ? ORDER BY created_at DESC, id DESC').all(company.id);
+  const drives = db.prepare(`SELECT d.id, d.title, d.status, d.openings, ${DRIVE_IS_DEMO} AS is_demo FROM drives d JOIN companies c ON c.id = d.company_id WHERE d.company_id = ? ORDER BY d.created_at DESC, d.id DESC`).all(company.id);
   const driveId = Number(req.query.drive) || null;
   if (driveId && !drives.some(d => d.id === driveId)) return res.status(403).json({ error: 'This drive belongs to another company.' });
 
@@ -297,8 +222,12 @@ router.get('/recruiter', requireRole('recruiter'), (req, res) => {
     ORDER BY i.scheduled_at ASC`).all(company.id).filter(i => !driveId || i.drive_id === driveId);
 
   const status = tally(apps, a => a.status);
+  const progress = progressOf(apps);
+  const counts = countApplications(apps, progress);
   res.json({
+    generated_at: new Date().toISOString(),
     filters: { drive: driveId },
+    data_quality: dataQuality({ apps, drives: driveId ? drives.filter(d => d.id === driveId) : drives }),
     drives: drives.map(d => {
       const own = apps.filter(a => a.drive_id === d.id);
       const n = (...s) => own.filter(a => s.includes(a.status)).length;
@@ -306,15 +235,14 @@ router.get('/recruiter', requireRole('recruiter'), (req, res) => {
         applications: own.length, in_play: n('shortlisted', 'in_process'), offered: n('offered'), hired: n('hired') };
     }),
     kpis: {
-      applicants: people.length,
-      applications: apps.length,
-      shortlisted: (status.get('shortlisted') || 0) + (status.get('in_process') || 0),
-      offered: status.get('offered') || 0,
-      hired: status.get('hired') || 0
+      drives: drives.length,
+      open_drives: drives.filter(d => d.status === 'open').length,
+      ...counts,
+      offered: counts.offers_pending
     },
-    funnel: funnel(apps),
+    funnel: funnel(apps, progress),
     by_status: toRows(status),
-    monthly: monthly(apps),
+    monthly: monthly(apps, progress),
     by_department: toRows(tally(people, p => p.department || 'Not set')),
     cgpa: people.map(p => Number(p.cgpa)).filter(n => n > 0),
     skills: skills(people, []).filter(s => s.students).map(s => ({ label: s.label, value: s.students })),
@@ -327,12 +255,13 @@ router.get('/recruiter', requireRole('recruiter'), (req, res) => {
 /* GET /api/insights/student                                           */
 /* ------------------------------------------------------------------ */
 router.get('/student', requireRole('student'), (req, res) => {
+  closeExpiredDrives();
   const me = req.user.id;
   const apps = db.prepare(`${APPLICATION_ROWS} WHERE a.student_id = ?`).all(me);
   const mine = new Set(csv(db.prepare('SELECT skills FROM students WHERE user_id = ?').get(me)?.skills).map(canonicalSkill));
 
   const open = db.prepare(`
-    SELECT d.*, c.industry AS company_industry FROM drives d JOIN companies c ON c.id = d.company_id
+    SELECT d.*, c.industry AS company_industry, ${DRIVE_IS_DEMO} AS is_demo FROM drives d JOIN companies c ON c.id = d.company_id
     WHERE d.status = 'open'`).all();
   const demand = skills([], open).filter(s => s.drives)
     .map(s => ({ label: s.label, drives: s.drives, pct: s.drives_pct, have: mine.has(canonicalSkill(s.label)) }));
@@ -369,6 +298,9 @@ router.get('/student', requireRole('student'), (req, res) => {
   ].sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 8);
 
   res.json({
+    generated_at: new Date().toISOString(),
+    data_quality: dataQuality({ apps, drives: open }),
+    kpis: { ...countApplications(apps), open_drives: open.length },
     by_status: toRows(tally(apps, a => a.status)),
     funnel: funnel(apps),
     skill_demand: demand,
