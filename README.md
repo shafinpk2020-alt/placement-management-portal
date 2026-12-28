@@ -111,6 +111,42 @@ Admins can create/manage `officer` accounts, toggle 12 granular module permissio
 - **Courses:** 14 to begin with (6 in `server/seed_soft_skills_content.js`, 8 in `server/seed_soft_skills_courses2.js`). Staff can add more under **Soft skills center → Courses**.
 - **Starter content** is added once on first start and is never re-created after staff edit or delete it.
 
+### 10. Career Development & Events Center (`server/routes/events.js`, `server/routes/eventsManage.js`, `server/utils/event*.js`, `server/events_schema.js`)
+- **Sections:** seminars, workshops, webinars, internships, industrial visits, competitions, career programmes and industry interaction, plus alumni talks, job fairs, startups, higher studies and conferences. The placement cell can rename, hide or add sections.
+- **Workflow:** draft, sent for approval, approved, published, finished. Officers and recruiters need the placement cell's approval, and every external event is reviewed. Each step is recorded in the event's history.
+- **Registration:** the server checks department, batch, CGPA, deadline and places. A full event keeps a waiting list, and the next student gets a freed place automatically.
+- **Attendance:** the check-in screen (**Event → Check-in screen**) shows a QR code and a six-character code that change constantly. Only registered students can use them, once per session, from 30 minutes before a session until 15 minutes after it. Staff corrections need a reason and go to a permanent log.
+- **Certificates:** issued by staff after the event to students who met the attendance requirement, with an ID that starts with `MEVT-` and the same public `/verify` page as the Skill Academy.
+- **Skills:** completing an event verifies its skills. They are shown apart from the skills a student typed in, and recruiters see them only when the student shows certifications.
+- **Suggestions** use fixed rules in `server/utils/eventRecommend.js`, and each card shows its points. There is no AI in them.
+- **Recruiters** manage their own company's events. They see a participant's name, department, programme and batch only if the student agreed to share it, and never contact details.
+- **Officer permissions:** `manage_events`, `issue_event_certificates`, `view_event_analytics`. The placement cell grants them; an officer named as coordinator can run that event without them.
+- **QR codes** hold the portal's address, so phones must be able to reach it. Set `PUBLIC_BASE_URL` in production.
+
+### 11. Placement analytics and reports (`server/utils/placementAnalytics.js`, `server/utils/placementReports.js`)
+- **Where:** Analytics (placement cell), with the reports under **PDF and Excel reports**. Officers get **Placement reports** on their dashboard once the placement cell ticks `view_placement_reports`. It is never granted by itself, for new officers either.
+- **Filters:** academic year or own dates, graduating batch, department, company, job, placement status, and real or demonstration records. The server checks them, and a report uses exactly the filters of the page.
+- **Academic year:** 1 June to 31 May by the Indian calendar day (`START_MONTH` in `server/utils/academicYear.js`). It is not the graduating batch.
+
+| Figure | Source | Formula |
+|---|---|---|
+| Applications | `applications.applied_at` | Application records sent in the period |
+| Shortlisted, Offers released | `applications.status`, `application_events` | Applications that ever reached that stage, or a later one |
+| Interview invited | `interviews`, `interview_slot_invites` | Applications with an interview or an invitation to book one |
+| Interview attended | none | **Not recorded.** Attendance and interview-to-selection rates stay empty |
+| Selected | same as Offers released | The portal has no separate "selected" status |
+| Offers accepted, Students hired | `applications.status = 'hired'` | Application records; different students |
+| Application-to-interview rate | | Interview invited ÷ Applications × 100 |
+| Offer acceptance rate | | Offers accepted ÷ Offers released × 100 |
+| Placement rate | `students.placed` | Students placed ÷ active students × 100, each student once |
+| Average, median, highest package | `students.placed_package` | Placed students with a package above zero |
+| Eligible students | `drives` criteria, `students` | Students who meet at least one drive's academic criteria with today's marks; running year only |
+| Difference, Growth | | This year − last year; that ÷ last year × 100 |
+
+- **Missing data:** "Not recorded" means the portal has no such data. A dash means there is nothing to divide by. Neither is ever shown as zero.
+- **Year comparison:** while a year is running, both years stop on the same day. A year before the first record is "Not recorded".
+- **Reports:** overall summary, student details, companies, applications, interviews, packages, and academic year. Only the student report names people (name, roll number, department, programme, batch, CGPA, placement). None has an email address, phone number or date of birth. Each download is written to the activity log, 30 a minute per account, and a PDF stops at 5,000 rows (Excel does not).
+
 ---
 
 ## Architecture
@@ -214,10 +250,21 @@ DB_PATH=./data/placement.db
 UPLOAD_DIR=./uploads
 MAX_RESUME_MB=5
 # PUBLIC_BASE_URL=https://placements.meskc.ac.in   (address printed in certificate QR codes; set it in production)
+# AI_PROVIDER=claude | openai | gemini | custom, AI_API_KEY=, AI_MODEL=   (optional AI service, see .env.example)
 # SOFT_SKILLS_AI_DAILY_LIMIT=80   (AI calls per student per day; needs AI_API_KEY)
 # ACADEMY_MAX_PDF_MB=25     (largest Skill Academy PDF study material)
 # ACADEMY_MAX_VIDEO_MB=250  (largest Skill Academy MP4/WebM video)
 ```
+
+### AI service
+
+Every AI tool works without an outside service. To connect one, set `AI_PROVIDER`, `AI_API_KEY` and, if needed, `AI_MODEL` in `.env`, restart, and open **AI service** in the admin menu to test it and set limits.
+
+- `server/utils/ai/` is the only code that calls a provider (`askAi()`): time limits, one retry, checks on every reply, limits per student and per day, a monthly budget, and a pause while the service is failing. When it cannot answer, the feature uses the portal's own rules and says so.
+- Nothing is sent for a student who has not agreed. Names, emails, phone numbers, roll numbers and links are removed first (`privacy.js`).
+- `ai_usage` keeps counts, tokens and estimated cost, never what was written.
+- Eligibility, match scores and resume scores always come from fixed rules (`eligibility.js`, `recommender.js`, `resumeAnalyzer.js`). The AI service only explains and suggests.
+- CareerBot reads the question with `server/utils/botBrain.js` and answers from the student's records in `server/utils/careerBot.js`.
 
 ### Portal logo
 
@@ -272,6 +319,8 @@ Protected endpoints require `Authorization: Bearer <token>`.
 | `/api/admin` | Placement stats/analytics, user management, officer CRUD & permissions, activity logs, drive approvals, `/report.csv` |
 | `/api/officer` | Officer workspace dashboard and activity log |
 | `/api/insights` | Read-only chart data: `/placement` (placement cell, officers), `/recruiter` (own company), `/student` (self) |
+| `/api/insights/compare` | One academic year beside the year before (placement cell, officers) |
+| `/api/reports` | Placement reports: `/placement` (list), `/placement/:report.pdf`, `/placement/:report.xlsx` (placement cell, officers with `view_placement_reports`) |
 | `/api/photos` | Profile photos: `POST /me` and `DELETE /me` (students, recruiters, officers), `GET /?ids=` versions, `GET /:id` image |
 | `/api/career` | Career resources + PDFs, learning links, interview guides, roadmaps, resume builder + `/resume/pdf` |
 | `/api/assessments` | Categories, question bank, assessments, timed attempts, results, `/report.pdf`, `/report.xlsx` |
@@ -302,11 +351,33 @@ QA_BASE_URL=http://localhost:4100 QA_DB_PATH=qa/.tmp/placement.db node --test qa
 
 `qa/academy.test.js` covers Skill Academy authorization, duplicate enrolment, server-side marking, exam limits, completion eligibility, the approval workflow and public verification. Make a fresh copy before each run.
 
+Paging, offline handling, dashboard numbers and accessibility have their own checks. The browser ones need Google Chrome or Edge and no package (`qa/browser.js`):
+
+- `qa/pagination.test.js`: page sizes, limits, sorting, filters and bad input on every paged list of the API. `qa/paging_ui.test.js` uses the page bar in all four roles.
+- `qa/offline.test.js`: network lost, server down, timeouts, server errors, Retry, typed text kept, nothing sent twice, timed tests.
+- `qa/stats.test.js`: every dashboard number against SQL written separately, for each role. The definitions are in `server/utils/placementStats.js`.
+- `qa/keyboard.test.js` and `qa/a11y-audit.js`: keyboard use, and the parts of WCAG 2.2 AA a script can judge, on every page in both themes. Results are in `ACCESSIBILITY_REPORT.md`.
+
+Accounts and drives made by the seed or demo scripts carry `is_demo = 1` (`server/demo_records.js`), so dashboards can say how much of a number is demonstration data.
+
 `qa/certificates.test.js` builds a small course through the staff API and checks the certificate system: eligibility, the printed details, unique IDs, the PDF, preview and QR, who may open a certificate, public verification, automatic issue, staff search and record check, sample previews and revocation. It uses its own course code each run.
 
 `qa/practice.test.js` checks the practice assessments, solves every added coding challenge in Python and JavaScript, and walks through the AI mock interviews.
 
+**MESKC CONNECT**, the student community (feed, channels, project teams, live messages, profiles, leaderboard, moderation), is described in [MESKC_CONNECT.md](MESKC_CONNECT.md), with its database tables, API, live connection and tests.
+
 Career roadmaps are matched to each student by skills (50), department (30), and interests, projects and certificates (20) in `server/utils/roadmapMatch.js`. Staff choose the departments when they edit a roadmap. `qa/roadmaps.test.js` checks this on a test copy. Students can start a roadmap and tick off its phases (`roadmap_progress`, `server/utils/roadmapProgress.js`), and each phase links to the published course, tests and coding challenge that fit its skills; `qa/roadmap_progress.test.js` checks this.
+
+`qa/ai_service.test.js` checks the AI layer by itself, and `qa/ai_features.test.js` checks CareerBot, resume analysis, match advice, consent, limits and failures. Both use a stand-in provider on this computer (`qa/fake-ai.js`), so they need no key and cost nothing. They start their own servers on copies:
+
+```bash
+QA_DB_PATH=qa/.tmp/placement.db node qa/ai_service.test.js
+QA_DB_PATH=qa/.tmp/placement.db node qa/ai_features.test.js
+```
+
+`qa/reports.test.js` counts the interview funnel, the year comparison and the reports a second time with its own SQL, and checks academic-year limits, missing values, permissions, both file formats and 6,000 students. `qa/reports_ui.test.js` uses the Analytics page and the report dialog in a real browser.
+
+`qa/events.test.js` checks the Events Center: approval, who may do what, registration and waiting list, check-in codes, the attendance log, certificates, feedback, privacy for recruiters, reminders and analytics.
 
 `qa/soft_skills.test.js` checks the soft skills center: honest scoring, tests, conversations, readiness, courses, the report, permissions and staff tools.
 

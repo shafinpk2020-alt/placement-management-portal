@@ -1,3 +1,4 @@
+import { openReports, mayReport } from './placement_reports.js';
 import { api } from '../api.js';
 import {
   el, field, input, select, textarea, toast, modal, confirmAction, confirmButton, stat, emptyState, date, dateTime, relative,
@@ -10,6 +11,7 @@ import { ticketStatusBadge, ticketPriorityBadge } from './helpdesk.js';
 import { kpi, chartCard, barChart, donutChart } from '../charts.js';
 import { loadInsights, departmentCard, successCard, timeline } from './insights.js';
 import { academyStaffCard } from './academy_common.js';
+import { pagedList } from '../components/paged_list.js';
 
 const CONTENT_TYPES = [
   ['article', 'Career guidance article'],
@@ -39,7 +41,7 @@ const GUIDE_TYPES = [
 export async function officerDashboardView() {
   const [d, hdRes, ins, academy] = await Promise.all([
     api.get('/officer/dashboard'),
-    canOpen('#/helpdesk-manage') ? api.get('/helpdesk/manage/tickets').catch(() => null) : null,
+    canOpen('#/helpdesk-manage') ? api.get('/helpdesk/manage/tickets?page=1&page_size=10').catch(() => null) : null,
     loadInsights('placement'),
     canOpen('#/cms/academy') ? api.get('/academy/manage/overview').catch(() => null) : null
   ]);
@@ -61,6 +63,7 @@ export async function officerDashboardView() {
       hero: true,
       actions: [
         canOpen('#/cms/career?tab=resources&new=1') ? el('a.btn', { href: '#/cms/career?tab=resources&new=1', text: '+ Career resource' }) : null,
+        ins?.conversion && mayReport() ? el('button.btn', { type: 'button', text: 'Placement reports', onclick: () => openReports(ins.options) }) : null,
         canOpen('#/cms/assessments?new=1') ? el('a.btn.btn-primary', { href: '#/cms/assessments?new=1', text: '+ New assessment' }) : null
       ]
     }),
@@ -76,12 +79,12 @@ export async function officerDashboardView() {
     ) : null,
 
     el('div.kpis.six', {},
-      kpi({ glyph: 'cap', label: 'Students', value: d.total_students, detail: 'Active accounts' }),
-      kpi({ glyph: 'book', label: 'Learning material', value: d.total_published_learning_materials, detail: 'Published to students', tone: 'violet', href: canOpen('#/cms/career') ? '#/cms/career' : undefined }),
-      kpi({ glyph: 'clipboard', label: 'Active assessments', value: d.total_active_assessments, detail: `${d.total_assessments} tests in total`, href: canOpen('#/cms/assessments') ? '#/cms/assessments' : undefined }),
-      kpi({ glyph: 'gauge', label: 'Average score', value: `${perf.average_percentage}%`, detail: `Highest ${perf.highest_percentage}%`, tone: 'amber', bar: perf.average_percentage, href: canOpen('#/cms/reports') ? '#/cms/reports' : undefined }),
-      kpi({ glyph: 'check-circle', label: 'Pass rate', value: `${perf.pass_rate}%`, detail: `${perf.evaluated} evaluated attempt${perf.evaluated === 1 ? '' : 's'}`, tone: 'green', bar: perf.pass_rate, href: canOpen('#/cms/reports') ? '#/cms/reports' : undefined }),
-      kpi({ glyph: 'rocket', label: 'Projects to verify', value: proj.pending || 0, detail: `${proj.approved || 0} approved`, tone: 'teal', href: canOpen('#/cms/projects') ? '#/cms/projects' : undefined })
+      kpi({ glyph: 'cap', label: 'Students', value: d.total_students, detail: 'Active accounts', href: '#/recruiter/talent' }),
+      kpi({ glyph: 'book', label: 'Learning material', value: d.total_published_learning_materials, detail: 'Published to students', tone: 'violet', href: canOpen('#/cms/career') ? '#/cms/career' : undefined, show: 'Learning material' }),
+      kpi({ glyph: 'clipboard', label: 'Active assessments', value: d.total_active_assessments, detail: `${d.total_assessments} tests in total`, href: canOpen('#/cms/assessments') ? '#/cms/assessments' : undefined, show: 'Assessment results by category' }),
+      kpi({ glyph: 'gauge', label: 'Average score', value: `${perf.average_percentage}%`, detail: `Highest ${perf.highest_percentage}%`, tone: 'amber', bar: perf.average_percentage, href: canOpen('#/cms/reports') ? '#/cms/reports' : undefined, show: 'Assessment results by category' }),
+      kpi({ glyph: 'check-circle', label: 'Pass rate', value: `${perf.pass_rate}%`, detail: `${perf.evaluated} evaluated attempt${perf.evaluated === 1 ? '' : 's'}`, tone: 'green', bar: perf.pass_rate, href: canOpen('#/cms/reports') ? '#/cms/reports' : undefined, show: 'Assessment results by category' }),
+      kpi({ glyph: 'rocket', label: 'Projects to verify', value: proj.pending || 0, detail: `${proj.approved || 0} approved`, tone: 'teal', href: canOpen('#/cms/projects') ? '#/cms/projects' : undefined, show: 'Coding and projects' })
     ),
 
     el('div.dash', { style: { marginBottom: '16px' } },
@@ -243,7 +246,7 @@ export async function cmsCareerView({ query }) {
     tabsNode.replaceChildren(...tabSpecs.map(([k, label]) => el('button', {
       class: `subnav-pill${tab === k ? ' active' : ''}`,
       text: label,
-      onclick: () => { tab = k; drawTabs(); loadTab(); }
+      onclick: () => navigate(`/cms/career?tab=${k}`)  // the address changes, so the menu marks the same page
     })));
   }
 
@@ -1331,20 +1334,17 @@ export async function cmsQuestionBankView({ query }) {
   const catSel = select('category_id', [['', 'All categories'], ...categories.map(c => [String(c.id), c.name])], '');
   const diffSel = select('difficulty', [['', 'All difficulties'], 'Easy', 'Medium', 'Hard'], '');
 
-  async function refresh() {
-    list.replaceChildren(loading());
-    const p = new URLSearchParams();
-    if (q.value.trim()) p.set('q', q.value.trim());
-    if (catSel.value) p.set('category_id', catSel.value);
-    if (diffSel.value) p.set('difficulty', diffSel.value);
-    const { questions } = await api.get(`/assessments/questions?${p}`);
-
-    if (!questions.length) {
-      list.replaceChildren(emptyState('❓', 'No questions match', 'Add new MCQ questions to build your assessment bank.'));
-      return;
-    }
-
-    list.replaceChildren(el('div.stack', {}, questions.map(item => el('div.card.card-tight', {},
+  const pages = pagedList(list, {
+    address: () => {
+      const p = new URLSearchParams();
+      if (q.value.trim()) p.set('q', q.value.trim());
+      if (catSel.value) p.set('category_id', catSel.value);
+      if (diffSel.value) p.set('difficulty', diffSel.value);
+      return `/assessments/questions?${p}`;
+    },
+    rows: 'questions',
+    empty: () => emptyState('❓', 'No questions match', 'Add new MCQ questions to build your assessment bank.'),
+    draw: (questions) => el('div.stack', {}, questions.map(item => el('div.card.card-tight', {},
       el('div.row.between.wrap', { style: { marginBottom: '6px' } },
         el('div.row.wrap', { style: { gap: '6px' } },
           el('span.badge.badge-ink', { text: item.category_name }),
@@ -1382,8 +1382,10 @@ export async function cmsQuestionBankView({ query }) {
         style: o.is_correct ? {} : { background: 'var(--line-soft)', color: 'var(--muted)' },
         text: `${String.fromCharCode(65 + oi)}. ${o.option_text}`
       })))
-    ))));
-  }
+    )))
+  });
+  const refresh = () => pages.refresh();
+  const load = () => pages.load();
 
   function openNew() {
     openQuestionFormModal({
@@ -1397,8 +1399,8 @@ export async function cmsQuestionBankView({ query }) {
   }
 
   let t;
-  q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(refresh, 250); });
-  [catSel, diffSel].forEach(n => n.addEventListener('change', refresh));
+  q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 250); });
+  [catSel, diffSel].forEach(n => n.addEventListener('change', load));
 
   const page = el('div.page', {},
     el('div.page-head', {},

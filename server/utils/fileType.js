@@ -18,6 +18,8 @@ const CHECKS = {
   '.doc': (buf) => startsWith(buf, [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]),
   // Word 2007+: a ZIP archive with a word/ folder inside.
   '.docx': (buf, full) => startsWith(buf, [0x50, 0x4B, 0x03, 0x04]) && full().includes(Buffer.from('word/')),
+  // PowerPoint 2007+: the same, with a ppt/ folder.
+  '.pptx': (buf, full) => startsWith(buf, [0x50, 0x4B, 0x03, 0x04]) && full().includes(Buffer.from('ppt/')),
   '.png': (buf) => startsWith(buf, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
   '.jpg': (buf) => startsWith(buf, [0xFF, 0xD8, 0xFF]),
   '.jpeg': (buf) => startsWith(buf, [0xFF, 0xD8, 0xFF]),

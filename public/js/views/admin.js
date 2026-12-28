@@ -9,11 +9,13 @@ import { openCompanyMedia } from '../components/company_media.js';
 import { kpi } from '../charts.js';
 import { academyStaffCard } from './academy_common.js';
 import {
-  loadInsights, insightsUnavailable, successCard, trendCard, departmentCard, companyCard, salaryCard, funnelCard,
+  loadInsights, insightsUnavailable, dataNote, successCard, trendCard, departmentCard, companyCard, salaryCard, funnelCard,
   statusCard, skillsCard, academicCard, categoryCard, yearCard, progressCard, activityCard, timeline, lpa
 } from './insights.js';
+import { conversionCard, ratesCard, comparisonCards, openReports, mayReport } from './placement_reports.js';
 import { navigate } from '../router.js';
 import { criteriaList } from './components.js';
+import { pagedList } from '../components/paged_list.js';
 import { ticketStatusBadge, ticketPriorityBadge } from './helpdesk.js';
 
 /* ==========================================================================
@@ -24,7 +26,7 @@ export async function adminDashboard() {
     api.get('/admin/stats'),
     loadInsights('placement'),
     api.get('/admin/drives?status=pending'),
-    api.get('/helpdesk/manage/tickets').catch(() => null),
+    api.get('/helpdesk/manage/tickets?page=1&page_size=10').catch(() => null),
     api.get('/notifications').catch(() => ({ notifications: [] })),
     api.get('/academy/manage/overview').catch(() => null)
   ]);
@@ -64,7 +66,7 @@ export async function adminDashboard() {
       kpi({ glyph: 'building', label: 'Companies', value: d ? d.kpis.companies : s.recruiters, detail: `${s.recruiters} recruiter${s.recruiters === 1 ? '' : 's'} active`, tone: 'violet', href: '#/admin/users?role=recruiter' }),
       kpi({ glyph: 'target', label: 'Open drives', value: s.open_drives, detail: s.pending_drives ? `${s.pending_drives} awaiting approval` : 'Accepting applications', href: '#/drives' }),
       kpi({ glyph: 'send', label: 'Applications', value: s.applications, detail: s.students ? `${(s.applications / s.students).toFixed(1)} per student` : 'None yet', tone: 'violet', href: '#/admin/analytics' }),
-      kpi({ glyph: 'award', label: 'Offers made', value: s.offers, detail: 'Pending and accepted', tone: 'amber', href: '#/admin/analytics' }),
+      kpi({ glyph: 'award', label: 'Offers made', value: s.offers, detail: s.offers_pending === undefined ? 'Pending and accepted' : `${s.offers_pending} waiting for a reply`, tone: 'amber', href: '#/admin/analytics' }),
       kpi({ glyph: 'user-check', label: 'Students placed', value: s.placed, detail: `${s.placement_rate}% of students`, tone: 'teal', bar: s.placement_rate, href: '#/admin/analytics' })
     ),
 
@@ -219,15 +221,12 @@ export async function adminDrives({ query }) {
     ['draft', 'Drafts'], ['rejected', 'Sent back'], ['all', 'Everything']
   ], query.status || 'pending');
 
-  async function load() {
-    list.replaceChildren(loading());
-    const { drives } = await api.get(`/admin/drives?status=${filter.value}`);
-    list.replaceChildren(
-      drives.length
-        ? el('div.stack', {}, drives.map(d => approvalCard(d, load)))
-        : emptyState('check-circle', 'Nothing in this queue', 'Drives appear here as recruiters submit them.')
-    );
-  }
+  const pages = pagedList(list, {
+    address: () => `/admin/drives?status=${filter.value}`, rows: 'drives',
+    draw: (drives) => el('div.stack', {}, drives.map(d => approvalCard(d, pages.refresh))),
+    empty: () => emptyState('check-circle', 'Nothing in this queue', 'Drives appear here as recruiters submit them.')
+  });
+  const { load } = pages;
 
   filter.addEventListener('change', load);
   load();
@@ -264,7 +263,7 @@ export async function adminUsers({ query }) {
           { label: 'Suspend admin', variant: 'danger', keepOpen: true, onClick: async (close) => {
             try {
               const r = await api.patch(`/admin/users/${u.id}/status`, { status, confirm_password: pw.value });
-              close(); toast(r.message); load();
+              close(); toast(r.message); refresh();
             } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
           } }
         ]
@@ -274,38 +273,36 @@ export async function adminUsers({ query }) {
     try {
       const r = await api.patch(`/admin/users/${u.id}/status`, { status });
       toast(r.message);
-      load();
+      refresh();
     } catch (e) { toast(e.message, 'error'); }
   }
 
-  async function load() {
-    list.replaceChildren(loading());
-    const p = new URLSearchParams();
-    if (q.value.trim()) p.set('q', q.value.trim());
-    if (role.value) p.set('role', role.value);
-    if (st.value) p.set('status', st.value);
-
-    const { users } = await api.get(`/admin/users?${p}`);
-    if (!users.length) {
-      list.replaceChildren(emptyState('🔍', 'No accounts match', 'Try a different filter.'));
-      return;
-    }
-
-    list.replaceChildren(el('div.table-wrap', {}, el('table', {},
+  const pages = pagedList(list, {
+    address: () => {
+      const p = new URLSearchParams();
+      if (q.value.trim()) p.set('q', q.value.trim());
+      if (role.value) p.set('role', role.value);
+      if (st.value) p.set('status', st.value);
+      return `/admin/users?${p}`;
+    },
+    rows: 'users',
+    sorts: { Name: 'name', Role: 'role', Details: 'details', Status: 'status', Joined: 'joined' },
+    empty: () => emptyState('🔍', 'No accounts match', 'Try a different filter.'),
+    draw: (users, _, table) => el('div.table-wrap', {}, el('table', table,
       el('thead', {}, el('tr', {},
         ['Name', 'Role', 'Details', 'Status', 'Joined', ''].map(h => el('th', { text: h })))),
       el('tbody', {}, users.map(u => el('tr', {},
         el('td', {}, person(u.role === 'admin' ? null : u.id, u.name,
           el('div.name', { text: u.name }),
           el('div.tiny.muted', { text: u.email }))),
-        el('td', {}, el('span.badge', { text: { admin: 'Placement cell', officer: 'Officer', student: 'Student', recruiter: 'Recruiter' }[u.role] || u.role })),
+        el('td', {}, el('span', {}, el('span.badge', { text: { admin: 'Placement cell', officer: 'Officer', student: 'Student', recruiter: 'Recruiter' }[u.role] || u.role }), u.is_demo ? [' ', el('span.badge.badge-ochre', { text: 'Demo', title: 'A demonstration record, not a real person' })] : null)),
         el('td', { class: 'small muted' },
           u.role === 'student'
             ? `${u.roll_no || '—'} · ${u.department || 'Department not set'}${u.placed ? ` · placed at ${u.placed_company}` : ''}`
             : u.company_id ? companyLine(u.company_name, u.company_logo, el('div', { text: u.company_name }),
               el('button.text-btn', {
                 type: 'button', 'aria-label': `Logo and cover image of ${u.company_name}`, text: 'Logo and cover',
-                onclick: () => openCompanyMedia(u.company_id, u.company_name, load)
+                onclick: () => openCompanyMedia(u.company_id, u.company_name, refresh)
               })) : '—'),
         el('td', {}, statusBadge(u.status)),
         el('td', { class: 'small muted nowrap', text: date(u.created_at) }),
@@ -326,8 +323,10 @@ export async function adminUsers({ query }) {
               : el('button.btn.btn-sm', { text: 'Reinstate', onclick: () => setStatus(u, 'active') })
         )
       )))
-    )));
-  }
+    ))
+  });
+  const load = () => pages.load();
+  const refresh = () => pages.refresh();
 
   let timer;
   q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 280); });
@@ -378,56 +377,78 @@ export async function adminUsers({ query }) {
    Analytics
    ========================================================================== */
 export async function adminAnalytics({ query = {} } = {}) {
-  const filters = { year: query.year || '', department: query.department || '', company: query.company || '', status: query.status || '' };
-  const first = await loadInsights(`placement${toQuery(filters)}`);
+  const filters = { academic_year: query.academic_year || '', from: query.from || '', to: query.to || '', job: query.job || '', year: query.year || '', department: query.department || '', company: query.company || '', status: query.status || '', records: ['real', 'demo'].includes(query.records) ? query.records : '' };
+  let first = await loadInsights(`placement${toQuery(filters)}`);
+  if (!first && toQuery(filters)) { // an address with a filter the portal does not know: show everything instead
+    Object.keys(filters).forEach(k => { filters[k] = ''; });
+    first = await loadInsights('placement');
+  }
+  const modern = Boolean(first?.conversion); // false until a server started before this page was updated is restarted
 
   const head = pageHead({
     title: 'Placement analytics',
     lede: 'The numbers behind the season, ready for the NAAC and NIRF returns. Every chart is counted live from the portal’s records.',
-    actions: [el('button.btn.btn-primary', {
+    actions: [el(`button.btn${modern ? '' : '.btn-primary'}`, {
       text: 'Export placement report ↓',
       onclick: () => api.download('/admin/report.csv').catch(e => toast(e.message, 'error'))
-    })]
+    }), modern && mayReport() ? el('button.btn.btn-primary', { type: 'button', text: 'PDF and Excel reports', onclick: () => openReports(first.options, filters) }) : null].filter(Boolean)
   });
   if (!first) return el('div.page', {}, head, insightsUnavailable());
 
   const { options } = first;
+  const jobList = () => options.jobs.filter(j => !filters.company || j.company === options.companies.find(c => String(c.id) === String(filters.company))?.name)
+    .map(j => [j.id, `${j.title}, ${j.company}`]);
   const controls = {
-    year: select('year', [['', 'All academic years'], ...options.years.map(y => [y, `Batch ${y}`])], filters.year, { 'aria-label': 'Academic year' }),
+    ...(modern ? { academic_year: select('academic_year', [['', 'All academic years'], ...options.academic_years.map(y => [y, `Year ${y}`])], filters.academic_year, { 'aria-label': 'Academic year' }) } : {}),
+    year: select('year', [['', 'All batches'], ...options.years.map(y => [y, `Batch ${y}`])], filters.year, { 'aria-label': 'Graduating batch' }),
     department: select('department', [['', 'All departments'], ...options.departments], filters.department, { 'aria-label': 'Department' }),
     company: select('company', [['', 'All companies'], ...options.companies.map(c => [c.id, c.name])], filters.company, { 'aria-label': 'Company' }),
-    status: select('status', [['', 'Any placement status'], ['placed', 'Placed'], ['not_placed', 'Not placed yet']], filters.status, { 'aria-label': 'Placement status' })
+    status: select('status', [['', 'Any placement status'], ['placed', 'Placed'], ['not_placed', 'Not placed yet']], filters.status, { 'aria-label': 'Placement status' }),
+    ...(first.data_quality ? { records: select('records', [['', 'All records'], ['real', 'Real records only'], ['demo', 'Demonstration only']], filters.records, { 'aria-label': 'Records' }) } : {}),
+    ...(modern ? {
+      job: select('job', [['', 'All jobs'], ...jobList()], filters.job, { 'aria-label': 'Job' }),
+      from: input('from', { type: 'date', value: filters.from, 'aria-label': 'From date' }),
+      to: input('to', { type: 'date', value: filters.to, 'aria-label': 'To date' })
+    } : {})
   };
-  const reset = el('button.btn.btn-ghost', { type: 'button', text: '↺ Reset', onclick: () => apply({ year: '', department: '', company: '', status: '' }) });
+  const inBar = ([k, node]) => (k === 'from' || k === 'to' ? el('label.filter-date', {}, k === 'from' ? 'From' : 'To', node) : node);
+  const reset = el('button.btn.btn-ghost', { type: 'button', text: '↺ Reset', onclick: () => apply(Object.fromEntries(Object.keys(filters).map(k => [k, '']))) });
   const note = el('p.filter-note', { role: 'status' });
   const board = el('div');
   let latest = 0;
+  /** The comparison for these filters. It works on academic years, so chosen dates and placement status do not apply. */
+  const compare = () => (modern ? loadInsights(`compare${toQuery({ ...filters, from: '', to: '', status: '' })}`) : null);
+  let years = await compare();
 
   function draw(d) {
     const on = Object.values(filters).some(Boolean);
+    if (controls.job) controls.job.replaceChildren(...[['', 'All jobs'], ...jobList()].map(([v, text]) => el('option', { value: v, text })));
     Object.entries(controls).forEach(([k, node]) => { node.value = filters[k]; node.classList.toggle('on', Boolean(filters[k])); });
     reset.classList.toggle('hidden', !on);
     note.classList.toggle('hidden', !on);
     const k = d.kpis;
     note.textContent = k.students
-      ? `Showing ${k.students} student${k.students === 1 ? '' : 's'} and ${k.applications} application${k.applications === 1 ? '' : 's'}.${filters.company ? ' With a company chosen, only its applicants are counted, and “placed” means placed there.' : ''}`
+      ? `Showing ${k.students} student${k.students === 1 ? '' : 's'} and ${k.applications} application${k.applications === 1 ? '' : 's'}.${filters.company ? ' With a company chosen, only its applicants are counted, and “placed” means placed there.' : ''}${d.undated_placed ? ` ${d.undated_placed} placed student${d.undated_placed === 1 ? ' has' : 's have'} no hiring date, so they are not counted as placed in this period.` : ''}`
       : 'No student matches this combination. Change or reset the filters.';
     const pick = (key) => (value) => apply({ [key]: String(value) });
     const sal = d.salary;
 
-    board.replaceChildren(
+    board.replaceChildren(...[
+      dataNote(d),
       el('div.kpis', {},
-        kpi({ glyph: 'user-check', label: 'Placement rate', value: `${k.rate}%`, detail: `${k.placed} of ${k.students} students`, tone: 'teal', bar: k.rate }),
-        kpi({ glyph: 'trend', label: 'Highest salary', value: sal.count ? lpa(sal.highest) : '—', detail: 'Best package on record', tone: 'green' }),
-        kpi({ glyph: 'salary', label: 'Average salary', value: sal.count ? lpa(sal.average) : '—', detail: sal.count ? `Median ${lpa(sal.median)}` : 'No packages recorded' }),
-        kpi({ glyph: 'layers', label: 'Lowest salary', value: sal.count ? lpa(sal.lowest) : '—', detail: sal.count ? `Across ${sal.count} package${sal.count === 1 ? '' : 's'}` : 'No packages recorded', tone: 'amber' }),
-        kpi({ glyph: 'send', label: 'Applications', value: k.applications, detail: `From ${k.applicants} student${k.applicants === 1 ? '' : 's'}`, tone: 'violet' })
+        kpi({ glyph: 'user-check', label: 'Placement rate', value: `${k.rate}%`, detail: `${k.placed} of ${k.students} students`, tone: 'teal', bar: k.rate, show: 'Placement success rate' }),
+        kpi({ glyph: 'trend', label: 'Highest salary', value: sal.count ? lpa(sal.highest) : '—', detail: 'Best package on record', tone: 'green', show: 'Salary distribution' }),
+        kpi({ glyph: 'salary', label: 'Average salary', value: sal.count ? lpa(sal.average) : '—', detail: sal.count ? `Median ${lpa(sal.median)}` : 'No packages recorded', show: 'Salary distribution' }),
+        kpi({ glyph: 'layers', label: 'Lowest salary', value: sal.count ? lpa(sal.lowest) : '—', detail: sal.count ? `Across ${sal.count} package${sal.count === 1 ? '' : 's'}` : 'No packages recorded', tone: 'amber', show: 'Salary distribution' }),
+        kpi({ glyph: 'send', label: 'Applications', value: k.applications, detail: `From ${k.applicants} student${k.applicants === 1 ? '' : 's'}`, tone: 'violet', show: 'Applications by status' })
       ),
       el('div.dash', {},
         successCard(d, 4),
         trendCard(d, 8),
         departmentCard(d, { span: 7, onSelect: pick('department') }),
         el('div.stack.span-5', { style: { gap: '16px' } }, funnelCard(d), statusCard(d)),
+        ...(d.conversion ? [conversionCard(d, 7), ratesCard(d, 5)] : []),
+        ...(years ? comparisonCards(years, { datesIgnored: Boolean(filters.from || filters.to || filters.status) }) : []),
         companyCard(d, { span: 6, onSelect: pick('company') }),
         salaryCard(d, { span: 6 }),
         yearCard(d, 5),
@@ -437,20 +458,29 @@ export async function adminAnalytics({ query = {} } = {}) {
         progressCard(d.drives, { span: 6, hrefOf: (r) => `#/drives/${r.id}` }),
         activityCard(d.activity.slice(0, 7), { span: 6, hrefOf: (x) => `#/drives/${x.drive_id}` })
       )
-    );
+    ].filter(Boolean));
   }
 
   async function apply(change) {
+    const before = { ...filters };
     Object.assign(filters, change);
+    if (change.academic_year) filters.from = filters.to = '';
+    if (change.from || change.to) filters.academic_year = '';
+    if (modern && change.company !== undefined && filters.job && !jobList().some(([id]) => String(id) === filters.job)) filters.job = '';
     const my = ++latest;
     board.classList.add('busy');
     try {
-      const d = await api.get(`/insights/placement${toQuery(filters)}`);
+      const [d, c] = await Promise.all([api.get(`/insights/placement${toQuery(filters)}`), compare()]);
       if (my !== latest) return;
+      years = c;
       // Keep the address in step, so a filtered view can be reloaded or shared.
       history.replaceState(null, '', `#/admin/analytics${toQuery(filters)}`);
       draw(d);
     } catch (e) {
+      if (my === latest) { // go back to the filters the charts still show
+        Object.assign(filters, before);
+        Object.entries(controls).forEach(([k, node]) => { node.value = filters[k]; });
+      }
       toast(e.message, 'error');
     } finally {
       if (my === latest) board.classList.remove('busy');
@@ -461,7 +491,7 @@ export async function adminAnalytics({ query = {} } = {}) {
 
   return el('div.page', {}, head,
     el('div.filter-bar', { role: 'search', 'aria-label': 'Filter the charts' },
-      el('span.filter-title', {}, icon('filter'), 'Filter'), ...Object.values(controls), reset),
+      el('span.filter-title', {}, icon('filter'), 'Filter'), ...Object.entries(controls).map(inBar), reset),
     note, board
   );
 }
@@ -555,42 +585,42 @@ const PERM_LABELS = {
   view_academy_reports: 'Skill Academy: Reports & Analytics',
   manage_soft_skills: 'Soft Skills: Courses, Resources & Questions',
   assign_soft_skills: 'Soft Skills: Training Assignment',
-  view_soft_skills_reports: 'Soft Skills: Student Progress & Reports'
+  view_soft_skills_reports: 'Soft Skills: Student Progress & Reports',
+  manage_events: 'Events Center: Create & Manage Events',
+  issue_event_certificates: 'Events Center: Certificates',
+  view_event_analytics: 'Events Center: Analytics',
+  view_placement_reports: 'Placement Reports: PDF & Excel (names and packages)',
+  manage_community: 'MESKC Connect: Community Moderation'
 };
 
 export async function adminCareerAssessmentView() {
-  const [stats, officersRes, logsRes] = await Promise.all([
+  const [stats, officersRes] = await Promise.all([
     api.get('/admin/career-assessment-stats'),
-    api.get('/admin/officers'),
-    api.get('/admin/officer-activities?limit=30')
+    api.get('/admin/officers')
   ]);
 
   const officersHost = el('div');
   const logsHost = el('div');
 
-  function renderLogs(activities) {
-    logsHost.replaceChildren(
-      activities.length
-        ? el('div.table-wrap', { style: { border: 0 } }, el('table', {},
-          el('thead', {}, el('tr', {}, ['Actor', 'Action', 'Summary', 'When'].map(h => el('th', { text: h })))),
-          el('tbody', {}, activities.map(l => el('tr', {},
-            el('td', {}, el('div.name', { text: l.actor_name || 'System' }), el('div.tiny.muted', { text: l.actor_role })),
-            el('td', {}, el('span.badge', { text: words(l.action) })),
-            el('td.small', { text: l.summary }),
-            el('td.tiny.muted.nowrap', { text: relative(l.created_at) })
-          )))
-        ))
-        : emptyState('📜', 'No activity logs yet', 'Officer and admin actions appear here automatically.')
-    );
-  }
+  const logs = pagedList(logsHost, {
+    address: () => '/admin/officer-activities?limit=30', rows: 'activities',
+    sorts: { Actor: 'actor', Action: 'action', Summary: 'summary', When: 'when' },
+    empty: () => emptyState('📜', 'No activity logs yet', 'Officer and admin actions appear here automatically.'),
+    draw: (activities, _, table) => el('div.table-wrap', { style: { border: 0 } }, el('table', table,
+      el('thead', {}, el('tr', {}, ['Actor', 'Action', 'Summary', 'When'].map(h => el('th', { text: h })))),
+      el('tbody', {}, activities.map(l => el('tr', {},
+        el('td', {}, el('div.name', { text: l.actor_name || 'System' }), el('div.tiny.muted', { text: l.actor_role })),
+        el('td', {}, el('span.badge', { text: words(l.action) })),
+        el('td.small', { text: l.summary }),
+        el('td.tiny.muted.nowrap', { text: relative(l.created_at) })
+      )))
+    ))
+  });
 
   async function reloadOfficersAndLogs() {
-    const [oRes, lRes] = await Promise.all([
-      api.get('/admin/officers'),
-      api.get('/admin/officer-activities?limit=30')
-    ]);
+    const oRes = await api.get('/admin/officers');
     renderOfficers(oRes.officers);
-    renderLogs(lRes.activities);
+    logs.load();
   }
 
   function openOfficerModal(existing) {
@@ -605,7 +635,7 @@ export async function adminCareerAssessmentView() {
     const pwBox = input('password', { type: 'password', placeholder: 'Minimum 8 characters' });
 
     const perms = { ...(o.permissions || {}) };
-    if (!existing) Object.keys(PERM_LABELS).forEach(k => { perms[k] = true; });
+    if (!existing) Object.keys(PERM_LABELS).forEach(k => { perms[k] = k !== 'view_placement_reports'; });
     const permGrid = el('div.checks', {}, Object.entries(PERM_LABELS).map(([k, lbl]) => {
       const cb = el('input', { type: 'checkbox', checked: !!perms[k], onchange: () => { perms[k] = cb.checked; } });
       return el('label.check', {}, cb, el('span', { text: lbl }));
@@ -735,7 +765,7 @@ export async function adminCareerAssessmentView() {
   }
 
   renderOfficers(officersRes.officers);
-  renderLogs(logsRes.activities);
+  logs.load();
 
   return el('div.page', {},
     pageHead({

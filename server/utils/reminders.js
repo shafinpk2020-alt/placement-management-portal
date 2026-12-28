@@ -4,6 +4,7 @@
  *   - a drive closes tomorrow (or today): eligible students who have not applied
  *   - an interview is within 24 hours: the student and the recruiter
  *   - an offer letter's reply date is tomorrow (or today): the student
+ *   - an event session starts within 24 hours, and within the hour: its participants
  *
  * Runs at start-up and every few minutes. The reminder_log table remembers what
  * was sent, so a restart never repeats one, while a changed date sends a new one.
@@ -15,6 +16,7 @@ const { evaluate } = require('./eligibility');
 const HOUR = 3600 * 1000;
 const pad = (n) => String(n).padStart(2, '0');
 const localDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const localTime = (d) => `${localDay(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const nextDay = (d) => localDay(new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1));
 const clock = (d) => d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true });
 
@@ -104,9 +106,33 @@ function offerReminders(now) {
   return sent;
 }
 
+/** The day before, and the hour before, each session: everyone with a confirmed place. */
+function eventReminders(now) {
+  const soon = localTime(new Date(now.getTime() + 24 * HOUR));
+  const sessions = db.prepare(`
+    SELECT s.id, s.title AS session, s.starts_at, COALESCE(NULLIF(s.venue, ''), e.venue) AS venue, e.id AS event_id, e.title, e.mode
+    FROM event_sessions s JOIN events e ON e.id = s.event_id
+    WHERE e.status = 'published' AND s.starts_at > ? AND s.starts_at <= ?`).all(localTime(now), soon);
+  const people = db.prepare("SELECT student_id AS id, COALESCE(promoted_at, created_at) AS since FROM event_registrations WHERE event_id = ? AND status = 'registered'");
+  let sent = 0;
+  for (const s of sessions) {
+    const at = new Date(s.starts_at);
+    const left = at - now;
+    const when = `${localDay(at) === localDay(now) ? 'today' : 'tomorrow'} at ${clock(at)}`;
+    const name = s.session === s.title ? s.title : `${s.title}: ${s.session}`;
+    const place = s.mode === 'online' ? 'Online. Open the event for the meeting link.' : s.venue ? `${s.venue}.` : 'Open the event for the details.';
+    for (const p of people.all(s.event_id)) {
+      if (left <= HOUR) sent += remindOnce('event-hour', s.id, p.id, s.starts_at, `Starting soon: ${name}`, `It starts ${when}. ${place}`, `#/events/${s.event_id}`);
+      // Someone who registered at short notice was just told the time.
+      else if (at - new Date(`${p.since.replace(' ', 'T')}Z`) >= 24 * HOUR) sent += remindOnce('event-day', s.id, p.id, s.starts_at, `Reminder: ${name}`, `It starts ${when}. ${place}`, `#/events/${s.event_id}`);
+    }
+  }
+  return sent;
+}
+
 function runReminders(now = new Date()) {
   let sent = 0;
-  for (const job of [deadlineReminders, interviewReminders, offerReminders]) {
+  for (const job of [deadlineReminders, interviewReminders, offerReminders, eventReminders]) {
     // One failing kind must not hold back the others.
     try { sent += job(now); } catch (e) { console.error('Reminders:', job.name, e); }
   }

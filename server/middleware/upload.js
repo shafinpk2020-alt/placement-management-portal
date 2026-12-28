@@ -2,6 +2,7 @@
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { UPLOAD_DIR, MAX_RESUME_MB } = require('../config');
 
 const RESUME_DIR = path.join(UPLOAD_DIR, 'resumes');
@@ -9,11 +10,15 @@ const CAREER_DOCS_DIR = path.join(UPLOAD_DIR, 'career_docs');
 const PROJECT_IMG_DIR = path.join(UPLOAD_DIR, 'project_images');
 const CAREERBOT_DIR = path.join(UPLOAD_DIR, 'careerbot_resumes');
 const HELPDESK_DIR = path.join(UPLOAD_DIR, 'helpdesk_attachments');
+const EVENT_FILES_DIR = path.join(UPLOAD_DIR, 'event_files');
+const COMMUNITY_FILES_DIR = path.join(UPLOAD_DIR, 'community_files');
 fs.mkdirSync(RESUME_DIR, { recursive: true });
 fs.mkdirSync(CAREER_DOCS_DIR, { recursive: true });
 fs.mkdirSync(PROJECT_IMG_DIR, { recursive: true });
 fs.mkdirSync(CAREERBOT_DIR, { recursive: true });
 fs.mkdirSync(HELPDESK_DIR, { recursive: true });
+fs.mkdirSync(EVENT_FILES_DIR, { recursive: true });
+fs.mkdirSync(COMMUNITY_FILES_DIR, { recursive: true });
 
 // Both the extension AND the declared MIME type must check out. Neither is
 // trustworthy on its own — a browser sends whatever Content-Type the client
@@ -215,6 +220,53 @@ const companyImageUpload = multer({
   }
 }).single('image');
 
+/* Event banner (.jpg, .jpeg, .png, .webp up to 5 MB). Held in memory:
+   utils/eventFiles.js checks the image itself before anything is written. */
+const eventBannerUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 5 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!PHOTO_EXT.includes(ext) || !PHOTO_MIME.has(file.mimetype)) return cb(new Error('Banners must be JPG, PNG or WEBP images.'));
+    cb(null, true);
+  }
+}).single('image');
+
+/* Event learning material (PDF, Word, PowerPoint, text or an image, up to 20 MB). */
+const EVENT_FILE_MIME = {
+  '.pdf': ['application/pdf'],
+  '.docx': ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+  '.pptx': ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+  '.txt': ['text/plain'],
+  '.png': ['image/png'], '.jpg': ['image/jpeg'], '.jpeg': ['image/jpeg'], '.webp': ['image/webp']
+};
+const eventResourceUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, EVENT_FILES_DIR),
+    filename: (_req, file, cb) => cb(null, `ev-${crypto.randomBytes(16).toString('hex')}${path.extname(file.originalname).toLowerCase()}`)
+  }),
+  limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 10 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = EVENT_FILE_MIME[path.extname(file.originalname).toLowerCase()];
+    if (!allowed || !allowed.includes(file.mimetype)) return cb(new Error('Materials must be PDF, DOCX, PPTX, TXT, PNG, JPG or WEBP files.'));
+    cb(null, true);
+  }
+}).single('file');
+
+// MESKC CONNECT: files in posts, projects and messages. Same kinds as event materials.
+const communityFileUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, COMMUNITY_FILES_DIR),
+    filename: (_req, file, cb) => cb(null, `cm-${crypto.randomBytes(16).toString('hex')}${path.extname(file.originalname).toLowerCase()}`)
+  }),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 5, fieldSize: 1024 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = EVENT_FILE_MIME[path.extname(file.originalname).toLowerCase()];
+    if (!allowed || !allowed.includes(file.mimetype)) return cb(new Error('Files must be PDF, DOCX, PPTX, TXT, PNG, JPG or WEBP.'));
+    cb(null, true);
+  }
+}).single('file');
+
 /**
  * Runs a disk-storage uploader, then checks each saved file's content against
  * its extension. A mismatch deletes every file from the request and fails it
@@ -237,6 +289,11 @@ function checkContent(uploader, message) {
 }
 
 module.exports = {
+  eventBannerUpload,
+  eventResourceUpload: checkContent(eventResourceUpload, 'That file does not match its type. Upload a real PDF, Word, PowerPoint, text or image file.'),
+  EVENT_FILES_DIR,
+  communityFileUpload: checkContent(communityFileUpload, 'That file does not match its type. Upload a real PDF, Word, PowerPoint, text or image file.'),
+  COMMUNITY_FILES_DIR,
   companyImageUpload,
   profilePhotoUpload,
   resumeUpload: checkContent(resumeUpload, 'That file is not a real PDF or Word document. Export your resume as PDF and upload it again.'),

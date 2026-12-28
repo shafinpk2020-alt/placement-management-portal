@@ -37,18 +37,20 @@ function revokeAllTokens(userId) {
   bumpVersion.run(userId);
 }
 
-/** Attaches req.user when a valid token is present. Does not reject. */
-function readToken(req, _res, next) {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-  if (!token) return next();
+/**
+ * The account a sign-in token belongs to, as { user, payload }, or null when
+ * the token is not valid any more. Used for every API request and for the
+ * community's live connections (realtime.js), so both follow the same rules.
+ */
+function userFromToken(token) {
+  if (!token || typeof token !== 'string') return null;
   try {
     const payload = jwt.verify(token, JWT_SECRET);
-    if (payload.jti && isRevoked.get(payload.jti)) return next();
+    if (payload.jti && isRevoked.get(payload.jti)) return null;
     const user = db.prepare(
       'SELECT id, email, role, name, phone, status, photo_path, created_at, token_version FROM users WHERE id = ?'
     ).get(payload.id);
-    if (!user || Number(payload.tv || 0) !== Number(user.token_version || 0)) return next();
+    if (!user || Number(payload.tv || 0) !== Number(user.token_version || 0)) return null;
     let signedIn = false;
     if (user.status === 'active') {
       if (user.role === 'officer') {
@@ -61,12 +63,20 @@ function readToken(req, _res, next) {
       // Preserve existing behavior where pending non-suspended users remain visible if needed
       signedIn = true;
     }
-    if (signedIn) {
-      delete user.token_version;
-      req.user = user;
-      req.tokenPayload = payload;
-    }
-  } catch (_) { /* invalid or expired token -> stay anonymous */ }
+    if (!signedIn) return null;
+    delete user.token_version;
+    return { user, payload };
+  } catch (_) { return null; /* invalid or expired token -> stay anonymous */ }
+}
+
+/** Attaches req.user when a valid token is present. Does not reject. */
+function readToken(req, _res, next) {
+  const header = req.headers.authorization || '';
+  const found = userFromToken(header.startsWith('Bearer ') ? header.slice(7) : null);
+  if (found) {
+    req.user = found.user;
+    req.tokenPayload = found.payload;
+  }
   next();
 }
 
@@ -108,6 +118,6 @@ function requireApprovedRecruiter(req, res, next) {
 }
 
 module.exports = {
-  sign, readToken, requireAuth, requireRole, requirePermission, requireApprovedRecruiter,
+  sign, readToken, userFromToken, requireAuth, requireRole, requirePermission, requireApprovedRecruiter,
   revokeToken, revokeAllTokens
 };

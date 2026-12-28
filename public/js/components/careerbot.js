@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { el, clear, toast, relative, STATUS_STYLE, icon, confirmAction } from '../ui.js';
 import { state } from '../store.js';
 import { navigate } from '../router.js';
+import { aiInvite, aiMe, forgetAi } from './ai_consent.js';
 
 let hostNode = null;
 let widgetState = {
@@ -15,7 +16,8 @@ let widgetState = {
   conversations: [],
   activeId: null,
   language: 'en',
-  messages: []
+  messages: [],
+  ai: null
 };
 
 let recognition = null;
@@ -42,9 +44,31 @@ function stopSpeaking() {
   }
 }
 
+/** What to ask or open next, and where the reply came from. Under every kind of reply. */
+function renderReplyFoot(meta = {}, last) {
+  const ask = (c) => el('button.cb-mini-btn', { type: 'button', text: c.label, onclick: () => sendMessage(c.send) });
+  const go = (c) => el('a.cb-mini-btn', { href: c.href, text: c.label });
+  // Old questions are not offered again further up the chat, but links still work.
+  const choices = (meta.choices || []).filter(c => c.href || (last && c.send));
+  const from = meta.source === 'ai' ? `Written by ${meta.ai_label || 'the AI service'}. It can be wrong.` : null;
+  return [choices.length ? el('div.cb-choices', {}, choices.map(c => (c.href ? go(c) : ask(c)))) : null,
+    meta.note || from ? el('div.cb-from', { text: [from, meta.note].filter(Boolean).join(' ') }) : null];
+}
+
+const drivesText = (n) => `${n} drive${n === 1 ? '' : 's'}`;
+
 function renderMetadataCard(meta = {}) {
   const type = meta.card_type;
   if (!type) return null;
+
+  if (type === 'answer' && Array.isArray(meta.sections)) {
+    const sections = meta.sections.filter(s => s.rows?.length);
+    return sections.length ? el('div.cb-card', {}, sections.map(s => el('div.cb-subsec', {},
+      s.title ? el('div.cb-sub-title', { text: s.title }) : null,
+      s.rows.map(r => el(r.href ? 'a.cb-row' : 'div.cb-row', { href: r.href },
+        el('span', {}, el('b', { text: r.text }), r.detail ? el('small', { text: r.detail }) : null),
+        r.tone ? el(`span.cb-dot.${r.tone}`, { role: 'img', 'aria-label': r.tone === 'good' ? 'Good' : 'Needs attention' }) : null))))) : null;
+  }
 
   if (type === 'ats_analysis' && meta.ats) {
     const a = meta.ats;
@@ -75,7 +99,7 @@ function renderMetadataCard(meta = {}) {
       a.missing_drive_keywords?.length ? el('div.cb-subsec', {},
         el('div.cb-sub-title', { text: 'Missing high-demand drive keywords' }),
         el('div.cb-pills', {}, a.missing_drive_keywords.slice(0, 6).map(k =>
-          el('span.cb-pill.warn', { text: `${k.skill} (${k.drives} drives)` })
+          el('span.cb-pill.warn', { text: `${k.skill} (${drivesText(k.drives)})` })
         ))
       ) : null,
       a.improvements?.length ? el('div.cb-subsec', {},
@@ -126,8 +150,9 @@ function renderMetadataCard(meta = {}) {
       meta.missing_skills?.length ? el('div.cb-subsec', {},
         el('div.cb-sub-title', { text: 'Priority skills to learn' }),
         el('div.cb-pills', {}, meta.missing_skills.map(g =>
-          el('span.cb-pill.warn', { text: `${g.skill} (+${g.estimated_boost}% · ${g.drive_count} drives)` })
-        ))
+          el('span.cb-pill.warn', { text: `${g.skill} (${g.estimated_boost > 0 ? `up to +${g.estimated_boost} · ` : ''}${drivesText(g.drive_count)})` })
+        )),
+        meta.missing_skills.filter(g => g.learn).map(g => el('a.cb-link-row', { href: g.learn.href }, el('span', { text: `${g.skill}: ${g.learn.title}` })))
       ) : null,
       meta.profile_actions?.length ? el('div.cb-subsec', {},
         el('div.cb-sub-title', { text: 'Recommended next actions' }),
@@ -162,7 +187,7 @@ function renderMetadataCard(meta = {}) {
     const ev = meta.evaluation;
     return el('div.cb-card', {},
       el('div.row.between', {},
-        el('span.cb-pill', { class: ev.overall_score >= 70 ? 'good' : 'warn', text: `Score: ${ev.overall_score}/100` }),
+        el('span.cb-pill', { class: ev.overall_score >= 70 ? 'good' : 'warn', text: ev.skipped ? 'Skipped' : `Score: ${ev.overall_score}/100` }),
         el('span.tiny', { style: { color: 'var(--muted)' }, text: ev.verdict })
       ),
       ev.covered_points?.length ? el('div.cb-subsec', {},
@@ -364,7 +389,7 @@ async function uploadResumeForAts(file) {
     if (widgetState.speakEnabled && res.bot_message?.message_text) {
       speakText(res.bot_message.message_text, widgetState.language);
     }
-    toast(`ATS Score: ${res.ats.score}/100`);
+    toast(`Resume score: ${res.ats.score}/100`);
   } catch (e) {
     toast(e.message, 'error');
   } finally {
@@ -452,6 +477,7 @@ async function openWithHistory() {
   renderWidget();
   try {
     await ensureActiveConversation();
+    widgetState.ai = await aiMe().catch(() => null);
   } catch (e) {
     toast(e.message, 'error');
   } finally {
@@ -595,13 +621,14 @@ function renderWidget() {
   const messagesFeed = el('div.cb-messages', { 'aria-live': 'polite' },
     widgetState.loading
       ? el('div.cb-empty', { text: 'Loading CareerBot AI…' })
-      : widgetState.messages.map(m => {
+      : widgetState.messages.map((m, i) => {
         const isUser = m.sender === 'user';
         return el(`div.cb-msg.${isUser ? 'user' : 'bot'}`, {},
           !isUser ? el('div.cb-avatar', { text: 'AI' }) : null,
           el('div.cb-bubble', {},
             el('div.cb-msg-text', { text: m.message_text }),
             !isUser ? renderMetadataCard(m.metadata) : null,
+            !isUser ? renderReplyFoot(m.metadata, i === widgetState.messages.length - 1 && !widgetState.typing) : null,
             !isUser ? el('div.cb-msg-actions', {},
               ('speechSynthesis' in window) ? el('button.cb-speak-btn', {
                 type: 'button',
@@ -705,14 +732,15 @@ function renderWidget() {
         })
       )
     ),
+    aiInvite(widgetState.ai, (me) => { widgetState.ai = me; }),
     historyDrawer,
     messagesFeed,
     quick?.row,
     el('div.cb-input-bar', {},
       el('button.cb-tool-btn', {
         type: 'button',
-        title: 'Upload resume for ATS analysis',
-        'aria-label': 'Upload resume for ATS analysis',
+        title: 'Check a resume file',
+        'aria-label': 'Check a resume file',
         text: '📎',
         onclick: () => fileInput.click()
       }),
@@ -741,7 +769,10 @@ function renderWidget() {
   clear(hostNode).append(panel);
   quick?.place(quickAt);
   setTimeout(() => {
-    messagesFeed.scrollTop = fresh ? 0 : messagesFeed.scrollHeight;
+    // A long answer is shown from its first line, not its last.
+    const last = messagesFeed.lastElementChild;
+    const tall = last?.classList.contains('bot') && last.offsetHeight > messagesFeed.clientHeight - 20;
+    messagesFeed.scrollTop = fresh ? 0 : tall ? messagesFeed.scrollTop + last.getBoundingClientRect().top - messagesFeed.getBoundingClientRect().top - 8 : messagesFeed.scrollHeight;
   }, 15);
 }
 
@@ -770,6 +801,8 @@ export function syncCareerBotMount() {
       widgetState.activeId = null;
       widgetState.messages = [];
       widgetState.conversations = [];
+      widgetState.ai = null;
+      forgetAi();
     }
     return;
   }

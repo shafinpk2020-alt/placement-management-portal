@@ -7,6 +7,7 @@ const { evaluate, driveOpen, csv } = require('../utils/eligibility');
 const { notifyRole, notifyMany } = require('../utils/notify');
 const { refreshDriveRecommendations } = require('../utils/recommender');
 const { closeExpiredDrives } = require('../utils/driveLifecycle');
+const { readPage, paging, slicePage } = require('../utils/paginate');
 
 const router = express.Router();
 
@@ -116,6 +117,7 @@ function ownsDrive(user, drive) {
 router.get('/', requireAuth, (req, res) => {
   closeExpiredDrives(); // so no drive past its deadline is listed as open (BUG-020)
   const { q, status, department, role_type, sort } = req.query;
+  const p = readPage({ page: req.query.page, page_size: req.query.page_size }); // `sort` keeps its own names here
   const where = [];
   const params = [];
 
@@ -137,12 +139,16 @@ router.get('/', requireAuth, (req, res) => {
   if (department) { where.push("(d.allowed_departments = '' OR d.allowed_departments IS NULL OR d.allowed_departments LIKE ?)"); params.push(`%${department}%`); }
   if (role_type)  { where.push('d.role_type = ?'); params.push(role_type); }
 
-  const orderBy = sort === 'deadline'
-    ? "d.apply_deadline IS NULL, d.apply_deadline ASC"
-    : sort === 'ctc' ? 'd.ctc_max DESC' : 'd.created_at DESC';
+  // Pages list open drives first, as the drives page shows them.
+  const orderBy = `${p ? "d.status != 'open', " : ''}${sort === 'deadline'
+    ? 'd.apply_deadline IS NULL, d.apply_deadline ASC'
+    : sort === 'ctc' ? 'd.ctc_max DESC' : 'd.created_at DESC'}, d.id DESC`;
 
-  const sql = `${SELECT_DRIVE} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${orderBy} LIMIT 200`;
-  let drives = db.prepare(sql).all(...params);
+  const sql = `${SELECT_DRIVE} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${orderBy} LIMIT ? OFFSET ?`;
+  // A student's list is filtered by eligibility below, so its page is cut out afterwards.
+  let cut = !p ? { limit: 200, offset: 0 } : req.user.role === 'student' ? { limit: -1, offset: 0 }
+    : paging(p, db.prepare(`SELECT COUNT(*) c FROM drives d JOIN companies c ON c.id = d.company_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''}`).get(...params).c);
+  let drives = db.prepare(sql).all(...params, cut.limit, cut.offset);
 
   // Students get an eligibility verdict + their own application state per drive.
   if (req.user.role === 'student') {
@@ -179,9 +185,14 @@ router.get('/', requireAuth, (req, res) => {
     }
 
     if (req.query.eligible === 'true') drives = drives.filter(d => d.eligibility.eligible);
+    if (p) {
+      const page = slicePage(p, drives);
+      drives = page.rows;
+      cut = { info: page.info };
+    }
   }
 
-  res.json({ drives });
+  res.json({ drives, paging: cut.info });
 });
 
 /* ------------------------------------------------------------------ */

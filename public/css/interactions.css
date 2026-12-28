@@ -135,7 +135,7 @@
 .topbar > .icon-btn:not(.hamburger):hover { box-shadow: 0 0 0 4px var(--hover-wash); }
 
 /* CareerBot, quiz palette, rating stars, file pickers: same timing everywhere. */
-:is(.cb-send-btn, .cb-tool-btn, .cb-mini-btn, .cb-quick-chip, .cb-link-row, .cb-suggest button, .cb-icon-btn, .cb-hist-item, .q-num, .star-btn, .demo-keys button) {
+:is(.cb-send-btn, .cb-tool-btn, .cb-mini-btn, .cb-quick-chip, .cb-link-row, .cb-suggest button, .cb-icon-btn, .cb-hist-item, .q-num, .star-btn) {
   transition: var(--m-t-colour), box-shadow var(--m-base) var(--m-ease-io), transform var(--m-base) var(--m-ease);
 }
 input[type=file]::file-selector-button { transition: background-color var(--m-base) var(--m-ease-io), border-color var(--m-base) var(--m-ease-io); }
@@ -176,7 +176,7 @@ div.kpi:hover, .page .stat:hover {
 /* Clickable cards: job and drive cards, quick tiles, linked figures, course,
    project and listing cards, choice cards. They also lift (section I).
    Listed one by one, not in :is(), so a chosen card keeps its own ring. */
-.drive-card:hover, .tile-link:hover, a.kpi:hover, a.stat:hover, .ac-course:hover, .proj-card:hover, .proj-thumb-card:hover,
+.drive-card:hover, .tile-link:hover, :is(a, button).kpi:hover, a.stat:hover, .ac-course:hover, .proj-card:hover, .proj-thumb-card:hover,
 .mi-cat-card:hover, .roadmap-pick:hover, .media-result:hover, .ss-topic:hover, .ss-module:hover, .ss-goal:hover, label.card:hover, .page .grid > article.card:not(.ac-eval):hover {
   border-color: var(--tint-line);
   box-shadow: var(--m-shadow-hover), var(--card-edge);
@@ -185,8 +185,8 @@ div.kpi:hover, .page .stat:hover {
 .mi-cat-card.selected:hover, .roadmap-pick.active:hover { box-shadow: inset 0 0 0 1px var(--primary), var(--m-shadow-hover); }
 .media-result[aria-pressed=true]:hover { box-shadow: 0 0 0 2px var(--primary), var(--m-shadow-hover); }
 
-/* Recruiter figures keep the card's own corners when focused by keyboard. */
-.kpis.hiring a.kpi:focus-visible { border-radius: var(--r-lg); border-color: var(--tint-line); }
+/* Figures keep the card's own corners when focused by keyboard. */
+:is(a, button).kpi:focus-visible { border-radius: var(--r-lg); border-color: var(--tint-line); }
 
 /* What sits inside a card answers too. */
 .logo-chip, .kpi-ico, .link-ico, .tl-ico, .ac-module-num, .ac-lesson-ico, .opt-key, .ring, .agenda-day, .chart-empty .disc, .pt-ico, .profile-facts .i, .proj-thumb-img, .proj-card-cover, .ac-course-band .i {
@@ -282,7 +282,7 @@ details > summary { transition: color var(--m-fast) var(--m-ease-io), background
    has not asked for less motion. */
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   /* Clickable cards lift; the existing per-card lifts are folded into this one. */
-  :is(.drive-card, .tile-link, a.kpi, a.stat, .ac-course, .proj-card, .proj-thumb-card, .mi-cat-card, .roadmap-pick, .media-result, .ss-topic, .ss-module, .ss-goal, label.card, .page .grid > article.card:not(.ac-eval)):hover {
+  :is(.drive-card, .tile-link, :is(a, button).kpi, a.stat, .ac-course, .proj-card, .proj-thumb-card, .mi-cat-card, .roadmap-pick, .media-result, .ss-topic, .ss-module, .ss-goal, label.card, .page .grid > article.card:not(.ac-eval)):hover {
     transform: translateY(var(--m-lift)); translate: none;
   }
   /* Figures rise a little. */
@@ -338,11 +338,11 @@ details > summary { transition: color var(--m-fast) var(--m-ease-io), background
 
 /* Touch screens: no hover lift that sticks after a tap; a short press instead. */
 @media (hover: none), (pointer: coarse) {
-  .drive-card:hover, .tile-link:hover, a.kpi:hover, a.stat:hover, .ac-course:hover, div.kpi:hover, .page .stat:hover { transform: none; translate: none; }
+  .drive-card:hover, .tile-link:hover, :is(a, button).kpi:hover, a.stat:hover, .ac-course:hover, div.kpi:hover, .page .stat:hover { transform: none; translate: none; }
   .btn-primary:hover:not(:disabled), .cb-fab:hover { transform: none; }
-  a.kpi:hover .kpi-ico { transform: none; }
+  :is(a, button).kpi:hover .kpi-ico { transform: none; }
   /* Listed after the resets above at the same weight, so the press wins. */
-  a.kpi:active, .page a.stat:active, .tile-link:active, .mi-cat-card:active, .roadmap-pick:active, .media-result:active,
+  :is(a, button).kpi:active, .page a.stat:active, .tile-link:active, .mi-cat-card:active, .roadmap-pick:active, .media-result:active,
   .proj-thumb-card:active, label.card:active, .link-row:active, .app-item:active, .agenda-item:active {
     transform: scale(var(--m-press)); translate: none; transition-duration: .12s;
   }
@@ -351,8 +351,8 @@ details > summary { transition: color var(--m-fast) var(--m-ease-io), background
 /* Reduced motion: the base file already stops transitions and animations;
    here every hover movement from both files is held still as well. */
 @media (prefers-reduced-motion: reduce) {
-  :is(.drive-card, .tile-link, a.kpi, a.stat, .ac-course, div.kpi, .stat, .btn, .btn-primary, .cb-fab, .icon-btn, .photo-edit-btn):is(:hover, :active) { transform: none !important; translate: none !important; }
-  :is(.icon-btn, .btn, .nav a, a.kpi, .photo-drop):hover :is(.i, .ico .i, .label, .kpi-ico, .photo-drop-ico) { transform: none !important; translate: none !important; }
+  :is(.drive-card, .tile-link, :is(a, button).kpi, a.stat, .ac-course, div.kpi, .stat, .btn, .btn-primary, .cb-fab, .icon-btn, .photo-edit-btn):is(:hover, :active) { transform: none !important; translate: none !important; }
+  :is(.icon-btn, .btn, .nav a, :is(a, button).kpi, .photo-drop):hover :is(.i, .ico .i, .label, .kpi-ico, .photo-drop-ico) { transform: none !important; translate: none !important; }
   details[open] > :not(summary) { animation: none; }
 }
 

@@ -2,7 +2,8 @@
 const express = require('express');
 const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
-const { checkBody } = require('../utils/validate');
+const { checkBody, cleanText } = require('../utils/validate');
+const { DEFAULT_SIZE, readPageOr, orderBy, paging } = require('../utils/paginate');
 const { evaluate, driveOpen, csv } = require('../utils/eligibility');
 const { notify } = require('../utils/notify');
 const { sendCalendar } = require('../utils/calendar');
@@ -186,6 +187,71 @@ router.post('/', requireAuth, requireRole('student'), checkBody({ text: ['cover_
     `Your application to ${drive.company_name} for "${drive.title}" is in.`, '#/applications');
 
   res.status(201).json({ id: info.lastInsertRowid, message: 'Application submitted.' });
+});
+
+/* ------------------------------------------------------------------ */
+/* GET /api/applications/candidates — candidates, one page at a time   */
+/*   ?drive=12&status=shortlisted,in_process&q=react                   */
+/*   &page=1&page_size=25&sort=cgpa&dir=desc                           */
+/* A recruiter only ever sees their own company's drives.              */
+/* ------------------------------------------------------------------ */
+// NOTE: this must stay ABOVE /:id, or Express reads "candidates" as an id.
+const CANDIDATE_SORTS = {
+  candidate: 'u.name COLLATE NOCASE', drive: 'd.title COLLATE NOCASE', department: 's.department COLLATE NOCASE', cgpa: 's.cgpa',
+  backlogs: 's.backlogs_active', stage: 'a.current_round COLLATE NOCASE', applied: 'a.applied_at',
+  status: "CASE a.status WHEN 'applied' THEN 1 WHEN 'shortlisted' THEN 2 WHEN 'in_process' THEN 3 WHEN 'offered' THEN 4 WHEN 'hired' THEN 5 WHEN 'declined' THEN 6 WHEN 'rejected' THEN 7 ELSE 8 END"
+};
+router.get('/candidates', requireAuth, requireRole('recruiter', 'admin'), (req, res) => {
+  const p = readPageOr(req.query, CANDIDATE_SORTS, DEFAULT_SIZE);
+  const where = ['1 = 1'];
+  const params = [];
+  if (req.user.role === 'recruiter') { where.push('c.owner_id = ?'); params.push(req.user.id); }
+
+  let drive = null;
+  if (req.query.drive !== undefined) {
+    drive = db.prepare('SELECT d.id, d.title, d.rounds, c.owner_id FROM drives d JOIN companies c ON c.id = d.company_id WHERE d.id = ?').get(Number(req.query.drive) || 0);
+    if (!drive) return res.status(404).json({ error: 'Drive not found.' });
+    if (!canManage(req.user, drive)) return res.status(403).json({ error: 'This drive belongs to another company.' });
+    where.push('d.id = ?');
+    params.push(drive.id);
+  }
+  if (req.query.status) {
+    const wanted = String(req.query.status).split(',');
+    if (wanted.some(x => !APPLICATION_STATUSES.includes(x))) return res.status(400).json({ error: 'Unknown status.' });
+    where.push(`a.status IN (${wanted.map(() => '?').join(',')})`);
+    params.push(...wanted);
+  }
+  const q = cleanText(req.query.q, 'Search', 100);
+  if (q.error) return res.status(400).json({ error: q.error });
+  if (q.value) {
+    const like = `%${q.value.replace(/[\\%_]/g, '\\$&')}%`;
+    where.push("(u.name LIKE ? ESCAPE '\\' OR s.roll_no LIKE ? ESCAPE '\\' OR s.skills LIKE ? ESCAPE '\\')");
+    params.push(like, like, like);
+  }
+
+  const from = `FROM applications a
+    JOIN drives d ON d.id = a.drive_id JOIN companies c ON c.id = d.company_id
+    JOIN users u ON u.id = a.student_id JOIN students s ON s.user_id = a.student_id
+    WHERE ${where.join(' AND ')}`;
+  const count = db.prepare(`SELECT COUNT(*) AS total, COUNT(DISTINCT a.student_id) AS people ${from}`).get(...params);
+  const { limit, offset, info } = paging(p, count.total);
+  const rows = db.prepare(`
+    SELECT a.id, a.status, a.current_round, a.cover_note, a.applied_at, a.offer_ctc,
+           u.id AS student_id, u.name, u.email, u.phone,
+           s.roll_no, s.department, s.programme, s.batch_year, s.cgpa,
+           s.tenth_pct, s.twelfth_pct, s.backlogs_active, s.skills, s.github, s.linkedin, s.resume_name,
+           (SELECT CASE WHEN l.sent_at IS NULL THEN 'draft' ELSE 'sent' END FROM offer_letters l WHERE l.application_id = a.id) AS offer_letter,
+           (s.resume_path IS NOT NULL) AS has_resume, d.id AS drive_id, d.title AS drive_title, d.rounds
+    ${from}
+    ORDER BY ${orderBy(p, CANDIDATE_SORTS, drive ? 's.cgpa DESC, a.applied_at ASC, a.id' : 'a.applied_at DESC, a.id DESC')}
+    LIMIT ? OFFSET ?`).all(...params, limit, offset);
+
+  res.json({
+    applications: rows.map(({ drive_id, drive_title, ...a }) => ({ ...a, rounds: csv(a.rounds), drive: { id: drive_id, title: drive_title } })),
+    rounds: drive ? csv(drive.rounds) : [],
+    people: count.people,
+    paging: info
+  });
 });
 
 /* ------------------------------------------------------------------ */

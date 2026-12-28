@@ -119,7 +119,8 @@ function removePhoto(userId) {
  *   Placement cell, officers  everyone's
  *   Recruiters                officers, students who share their profile with
  *                             recruiters, and anyone who applied to their drives
- *   Students                  officers
+ *   Students                  officers, and in MESKC CONNECT each other: both must
+ *                             have joined, and neither has blocked the other
  *   Everyone                  their own
  */
 function visiblePhotos(viewer, ids) {
@@ -135,8 +136,11 @@ function visiblePhotos(viewer, ids) {
                  WHERE a.student_id = u.id AND c.owner_id = ?))))`;
     params.push(viewer.id, viewer.id);
   } else if (viewer.role === 'student') {
-    rule = "(u.id = ? OR u.role = 'officer')";
-    params.push(viewer.id);
+    rule = `(u.id = ? OR u.role = 'officer' OR (u.role = 'student' AND u.status = 'active'
+      AND EXISTS (SELECT 1 FROM community_members m WHERE m.user_id = u.id AND m.left_at IS NULL)
+      AND EXISTS (SELECT 1 FROM community_members m WHERE m.user_id = ? AND m.left_at IS NULL AND m.suspended_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM community_blocks b WHERE (b.blocker_id = u.id AND b.blocked_id = ?) OR (b.blocker_id = ? AND b.blocked_id = u.id))))`;
+    params.push(viewer.id, viewer.id, viewer.id, viewer.id);
   }
   return db.prepare(`
     SELECT u.id, u.photo_path

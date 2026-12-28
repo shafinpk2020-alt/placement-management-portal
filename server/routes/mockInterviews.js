@@ -3,6 +3,7 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth, requireRole, requirePermission } = require('../middleware/auth');
 const { checkBody } = require('../utils/validate');
+const { readPage, orderBy, paging } = require('../utils/paginate');
 const { logActivity, hasPermission } = require('../utils/activity');
 const {
   getAiConfig,
@@ -13,6 +14,7 @@ const {
   buildPortalRoadmapLinks,
   buildLearningRecommendations
 } = require('../utils/aiInterviewer');
+const { canAsk } = require('../utils/ai');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -179,7 +181,7 @@ function buildConversationState(interviewId, { hidePrivateAnswers = false } = {}
 /* ==========================================================================
    Student Endpoints: Options, Dashboard, History, Roadmap
    ========================================================================== */
-router.get('/options', requireRole('student'), (_req, res) => {
+router.get('/options', requireRole('student'), (req, res) => {
   const settings = getSettings();
   const aiCfg = getAiConfig();
 
@@ -217,7 +219,7 @@ router.get('/options', requireRole('student'), (_req, res) => {
       default_question_count: settings.default_question_count,
       allow_voice_answers: settings.allow_voice_answers === 1,
       allow_skip_question: settings.allow_skip_question === 1,
-      ai_active: aiCfg.enabled
+      ai_active: aiCfg.enabled && canAsk(req.user.id)
     },
     disclaimer: DISCLAIMER
   });
@@ -484,7 +486,7 @@ router.post('/start', requireRole('student'), async (req, res, next) => {
     `).run(
       req.user.id, mode, categoryId, categoryName, targetRole, difficulty,
       durationMinutes, companyId, driveId, JSON.stringify(rounds),
-      questionCount, aiCfg.enabled ? 'ai' : 'hybrid', JSON.stringify(focusTopics), feedbackMode, durationMinutes
+      questionCount, aiCfg.enabled && canAsk(req.user.id) ? 'ai' : 'hybrid', JSON.stringify(focusTopics), feedbackMode, durationMinutes
     );
 
     const interviewId = info.lastInsertRowid;
@@ -638,7 +640,12 @@ router.get('/admin/overview', requireStaffReportAccess, (_req, res) => {
   });
 });
 
+const REPORT_SORTS = {
+  student: 'u.name COLLATE NOCASE', department: "NULLIF(s.department, '')", role: 'mi.target_role COLLATE NOCASE',
+  overall: 'ir.overall_score', scores: 'ir.technical_knowledge_score', completed: 'mi.completed_at'
+};
 router.get('/admin/reports', requireStaffReportAccess, (req, res) => {
+  const p = readPage(req.query, REPORT_SORTS);
   const { category, difficulty, department, q } = req.query;
   const where = ["mi.status IN ('completed','timed_out')"];
   const params = [];
@@ -653,6 +660,9 @@ router.get('/admin/reports', requireStaffReportAccess, (req, res) => {
   }
 
   const settings = getSettings();
+  const cut = p
+    ? paging(p, db.prepare(`SELECT COUNT(*) FROM mock_interviews mi JOIN users u ON u.id = mi.student_id LEFT JOIN students s ON s.user_id = u.id WHERE ${where.join(' AND ')}`).pluck().get(...params))
+    : { limit: 200, offset: 0 };
   const rows = db.prepare(`
     SELECT mi.id AS interview_id, mi.mode, mi.category_name, mi.target_role, mi.difficulty,
            mi.duration_minutes, mi.status, mi.created_at, mi.completed_at,
@@ -667,15 +677,16 @@ router.get('/admin/reports', requireStaffReportAccess, (req, res) => {
     LEFT JOIN companies c ON c.id = mi.company_id
     LEFT JOIN interview_reports ir ON ir.interview_id = mi.id
     WHERE ${where.join(' AND ')}
-    ORDER BY mi.completed_at DESC, mi.id DESC
-    LIMIT 200
-  `).all(...params).map(r => ({
+    ORDER BY ${orderBy(p, REPORT_SORTS, 'mi.completed_at DESC, mi.id DESC')}
+    LIMIT ? OFFSET ?
+  `).all(...params, cut.limit, cut.offset).map(r => ({
     ...r,
     weak_topics: parseJson(r.weak_topics_json, [])
   }));
 
   res.json({
     reports: rows,
+    paging: cut.info,
     allow_staff_answer_review: settings.allow_staff_answer_review === 1
   });
 });
@@ -762,20 +773,25 @@ router.get('/admin/questions', requirePermission('manage_mock_interviews'), (req
     params.push(like, like, like);
   }
 
+  const p = readPage(req.query);
+  const filter = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const cut = p
+    ? paging(p, db.prepare(`SELECT COUNT(*) FROM interview_question_bank qb JOIN interview_categories c ON c.id = qb.category_id ${filter}`).pluck().get(...params))
+    : { limit: 300, offset: 0 };
   const questions = db.prepare(`
     SELECT qb.*, c.name AS category_name
     FROM interview_question_bank qb
     JOIN interview_categories c ON c.id = qb.category_id
-    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+    ${filter}
     ORDER BY qb.category_id ASC, qb.id DESC
-    LIMIT 300
-  `).all(...params).map(r => ({
+    LIMIT ? OFFSET ?
+  `).all(...params, cut.limit, cut.offset).map(r => ({
     ...r,
     expected_points: parseJson(r.expected_points_json, []),
     follow_up_hints: parseJson(r.follow_up_hints_json, [])
   }));
 
-  res.json({ questions });
+  res.json({ questions, paging: cut.info });
 });
 
 const categoryExists = (id) => db.prepare('SELECT id FROM interview_categories WHERE id = ?').get(Number(id));

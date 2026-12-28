@@ -12,7 +12,7 @@ const rateLimit = require('express-rate-limit');
 const db = require('../db');
 const { requireRole } = require('../middleware/auth');
 const { checkBody } = require('../utils/validate');
-const { getAiConfig, callExternalAiJson } = require('../utils/aiInterviewer');
+const { aiStatus: serviceStatus, canAsk } = require('../utils/ai');
 const E = require('../utils/softSkillsEval');
 const S = require('../utils/softSkills');
 const { buildReportPdf } = require('../utils/softSkillsReport');
@@ -37,9 +37,9 @@ const mine = (id, userId) => db.prepare('SELECT * FROM ss_sessions WHERE id = ? 
 const turnsOf = (id) => db.prepare('SELECT * FROM ss_turns WHERE session_id = ? ORDER BY id').all(id);
 const int = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0)));
 
-const aiStatus = () => {
-  const c = getAiConfig();
-  return { active: c.enabled, label: c.enabled ? `AI (${c.model})` : 'Built-in evaluator' };
+const aiStatus = (studentId) => {
+  const active = canAsk(studentId);
+  return { active, label: active ? `AI (${serviceStatus().model})` : 'Built-in evaluator' };
 };
 
 /** What a student may see of a prompt before answering. Model answers come afterwards. */
@@ -59,7 +59,7 @@ router.get('/overview', (req, res) => {
   const profile = S.profile(req.user.id);
   const plan = S.planFor(req.user.id);
   res.json({
-    ai: aiStatus(), profile,
+    ai: aiStatus(req.user.id), profile,
     challenges: todaysChallenges(req.user.id),
     assignments: S.assignmentsFor(req.user.id),
     plan: plan && { goal_label: plan.goal_label, pct: plan.pct, finished: plan.finished, total: plan.total, next: plan.steps.find(s => !s.finished) || null },
@@ -69,7 +69,7 @@ router.get('/overview', (req, res) => {
 
 router.get('/progress', (req, res) => {
   res.json({
-    ai: aiStatus(), profile: S.profile(req.user.id), courses: S.coursesFor(req.user.id),
+    ai: aiStatus(req.user.id), profile: S.profile(req.user.id), courses: S.coursesFor(req.user.id),
     summary: db.prepare('SELECT text, source, created_at, practice_count FROM ss_summaries WHERE student_id = ?').get(req.user.id) || null
   });
 });
@@ -79,7 +79,7 @@ router.get('/content/:kind', (req, res) => {
   const best = new Map(db.prepare("SELECT content_id, MAX(est_score) AS best, COUNT(*) AS n FROM ss_sessions WHERE student_id = ? AND status = 'completed' AND content_id IS NOT NULL GROUP BY content_id").all(req.user.id).map(r => [r.content_id, r]));
   const items = db.prepare("SELECT * FROM ss_content WHERE kind = ? AND is_active = 1 ORDER BY CASE level WHEN 'Beginner' THEN 0 WHEN 'Intermediate' THEN 1 ELSE 2 END, id").all(req.params.kind)
     .map(c => ({ ...publicContent(c), best: best.get(c.id)?.best ?? null, times: best.get(c.id)?.n || 0 }));
-  res.json({ ai: aiStatus(), items, recent: recentOf(req.user.id, req.params.kind) });
+  res.json({ ai: aiStatus(req.user.id), items, recent: recentOf(req.user.id, req.params.kind) });
 });
 
 const recentOf = (userId, kind) => db.prepare("SELECT * FROM ss_sessions WHERE student_id = ? AND kind = ? AND status = 'completed' ORDER BY completed_at DESC, id DESC LIMIT 6").all(userId, kind).map(S.listItem);
@@ -91,7 +91,7 @@ router.get('/history', (req, res) => {
   const args = [req.user.id, ...(kind ? [kind] : [])];
   const total = db.prepare(`SELECT COUNT(*) AS n FROM ss_sessions WHERE ${where}`).get(...args).n;
   const rows = db.prepare(`SELECT * FROM ss_sessions WHERE ${where} ORDER BY completed_at DESC, id DESC LIMIT 20 OFFSET ?`).all(...args, (page - 1) * 20);
-  res.json({ ai: aiStatus(), total, page, pages: Math.max(1, Math.ceil(total / 20)), sessions: rows.map(S.listItem) });
+  res.json({ ai: aiStatus(req.user.id), total, page, pages: Math.max(1, Math.ceil(total / 20)), sessions: rows.map(S.listItem) });
 });
 
 /* ==========================================================================
@@ -111,9 +111,11 @@ router.post('/interview/questions', limiter, checkBody({ text: ['role'], choices
   const type = req.body.type || 'Mixed';
   const level = req.body.level || 'Intermediate';
   if (E.takeAiCall(req.user.id)) {
-    const out = await callExternalAiJson(
-      `You are an experienced campus recruiter in India. Write interview questions that test soft skills, not technical knowledge. ${E.GUARD}\nJSON shape: {"questions":[{"question":"...","type":"HR|Behavioural|Situational"}]}`,
-      `Write 5 different ${type === 'Mixed' ? 'HR, behavioural and situational' : type} questions at ${level} level for this role: ${E.quoted(role)}`);
+    const out = await E.ask(
+      req.user.id,
+      `You are an experienced campus recruiter in India. Write interview questions that test soft skills, not technical knowledge. ${E.GUARD}`,
+      `Write 5 different ${type === 'Mixed' ? 'HR, behavioural and situational' : type} questions at ${level} level for this role: ${E.quoted(role)}`,
+      E.S.obj({ questions: E.S.list(E.S.obj({ question: E.S.text, type: E.S.oneOf('HR', 'Behavioural', 'Situational') })) }));
     const questions = (Array.isArray(out?.questions) ? out.questions : []).map(x => ({ question: E.str(x?.question, 300), type: E.str(x?.type, 20) || type })).filter(x => x.question.length > 10).slice(0, 5);
     if (questions.length >= 3) return res.json({ source: 'ai', questions });
   }
@@ -229,9 +231,10 @@ async function coachReply(s, userId, turns, said) {
   const next = last ? closing || 'Thank you for the conversation.' : questions[said];
   if (E.takeAiCall(userId)) {
     const talk = turns.slice(-6).map(t => `${t.is_student ? 'Student' : 'Coach'}: ${t.text}`).join('\n');
-    const out = await callExternalAiJson(
-      `You are playing the other person in an English speaking exercise for a college student. Situation: ${s.prompt} React naturally to the last thing the student said in one short sentence. Do not correct mistakes and do not give scores. Then ${last ? 'close the conversation politely' : `ask this, adapted to what they said: "${next}"`}. Use at most 45 words of simple English. ${E.GUARD}\nJSON shape: {"reply":"..."}`,
-      E.quoted(talk));
+    const out = await E.ask(
+      userId,
+      `You are playing the other person in an English speaking exercise for a college student. Situation: ${s.prompt} React naturally to the last thing the student said in one short sentence. Do not correct mistakes and do not give scores. Then ${last ? 'close the conversation politely' : `ask this, adapted to what they said: "${next}"`}. Use at most 45 words of simple English. ${E.GUARD}`,
+      E.quoted(talk), E.S.obj({ reply: E.S.text }));
     const reply = E.str(out?.reply, 500);
     if (reply) return reply;
   }
@@ -246,9 +249,11 @@ async function groupReplies(s, userId, turns, said) {
   const left = (list) => list.filter(p => !spoken.includes(p)).sort((a, b) => near(b) - near(a));
   const near = (p) => E.wordsOf(p.toLowerCase()).filter(w => heard.has(w)).length;
   if (E.takeAiCall(userId)) {
-    const out = await callExternalAiJson(
-      `You play two members of a college group discussion on: "${s.prompt}". Priya supports it, Rahul opposes it and Fathima looks for a middle way. Choose the two who would speak next. Each says one or two polite sentences, and at least one refers to what the student ("You") just said. Do not repeat earlier points. ${E.GUARD}\nJSON shape: {"replies":[{"name":"Priya|Rahul|Fathima","text":"..."}]}`,
-      E.quoted(turns.slice(-8).map(t => `${t.speaker}: ${t.text}`).join('\n')));
+    const out = await E.ask(
+      userId,
+      `You play two members of a college group discussion on: "${s.prompt}". Priya supports it, Rahul opposes it and Fathima looks for a middle way. Choose the two who would speak next. Each says one or two polite sentences, and at least one refers to what the student ("You") just said. Do not repeat earlier points. ${E.GUARD}`,
+      E.quoted(turns.slice(-8).map(t => `${t.speaker}: ${t.text}`).join('\n')),
+      E.S.obj({ replies: E.S.list(E.S.obj({ name: E.S.oneOf(...TEAM), text: E.S.text })) }));
     const replies = (Array.isArray(out?.replies) ? out.replies : []).filter(r => TEAM.includes(r?.name)).map(r => [r.name, E.str(r.text, 400)]).filter(r => r[1]).slice(0, 2);
     if (replies.length) return replies;
   }
@@ -480,7 +485,7 @@ router.get('/sessions/:id', (req, res) => {
     db.prepare("UPDATE ss_sessions SET status = 'expired' WHERE id = ?").run(s.id);
     s = mine(s.id, req.user.id);
   }
-  res.json({ ai: aiStatus(), session: view(s) });
+  res.json({ ai: aiStatus(req.user.id), session: view(s) });
 });
 
 /* ==========================================================================
@@ -506,7 +511,7 @@ function todaysChallenges(userId) {
 
 router.get('/challenges', (req, res) => {
   const p = S.profile(req.user.id);
-  res.json({ ai: aiStatus(), ...todaysChallenges(req.user.id), streak: p.streak, heatmap: p.heatmap, recent: recentOf(req.user.id, 'challenge') });
+  res.json({ ai: aiStatus(req.user.id), ...todaysChallenges(req.user.id), streak: p.streak, heatmap: p.heatmap, recent: recentOf(req.user.id, 'challenge') });
 });
 
 /* ==========================================================================
@@ -563,7 +568,7 @@ router.post('/summary', limiter, async (req, res) => {
   let text = null;
   if (E.takeAiCall(req.user.id)) {
     const facts = { practice_estimate: p.overall, scored_practices: p.scored_count, skills: p.dimensions.filter(d => d.score !== null).map(d => ({ skill: d.label, score: d.score, change: d.change })), marked_tests: p.verified, weak_areas: p.weaknesses.areas.map(w => `${w.label} ${w.score}%`), streak_days: p.streak.current };
-    const out = await callExternalAiJson('You are a kind, honest placement coach. Write a performance summary for a college student from the figures given. Use only these figures, invent nothing, and say that practice scores are estimates. Use 80 to 120 words of simple English, addressed as "you", ending with two next steps. JSON shape: {"summary":"..."}', JSON.stringify(facts));
+    const out = await E.ask(req.user.id, 'You are a kind, honest placement coach. Write a performance summary for a college student from the figures given. Use only these figures, invent nothing, and say that practice scores are estimates. Use 80 to 120 words of simple English, addressed as "you", ending with two next steps.', JSON.stringify(facts), E.S.obj({ summary: E.S.text }));
     text = E.str(out?.summary, 1500) || null;
   }
   const source = text ? 'ai' : 'rubric';

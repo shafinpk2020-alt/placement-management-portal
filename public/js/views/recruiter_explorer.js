@@ -6,6 +6,7 @@ import {
 import { loadMeta, state } from '../store.js';
 import { avatar, person } from '../photo.js';
 import { navigate } from '../router.js';
+import { pagedList } from '../components/paged_list.js';
 import {
   projectStatusBadge, projectSummaryCard, screenshotGallery,
   renderTechBadges, difficultyBadge
@@ -148,28 +149,25 @@ export async function recruiterTalentExplorerView({ query }) {
     const shortCb = el('input', { type: 'checkbox' });
     const listHost = el('div');
 
-    async function load() {
-      listHost.replaceChildren(loading('Searching verified talent…'));
-      const p = new URLSearchParams();
-      if (qBox.value.trim()) p.set('q', qBox.value.trim());
-      if (deptSel.value) p.set('department', deptSel.value);
-      if (skillBox.value.trim()) p.set('skill', skillBox.value.trim());
-      if (langSel.value) p.set('language', langSel.value);
-      if (catSel.value) p.set('project_category', catSel.value);
-      if (techBox.value.trim()) p.set('tech_stack', techBox.value.trim());
-      if (perfSel.value) p.set('coding_perf', perfSel.value);
-      if (statusSel.value) p.set('project_status', statusSel.value);
-      if (certBox.value.trim()) p.set('certification', certBox.value.trim());
-      if (shortCb.checked) p.set('shortlisted_only', '1');
-
-      try {
-        const { students } = await api.get(`/explorer/students?${p}`);
-        if (!students.length) {
-          listHost.replaceChildren(emptyState('🔍', 'No matching talent profiles', 'Try broadening your filters or clearing a search term.'));
-          return;
-        }
-
-        listHost.replaceChildren(el('div.grid.grid-2', {}, students.map(s => {
+    const pages = pagedList(listHost, {
+      waiting: 'Searching verified talent…',
+      address: () => {
+        const p = new URLSearchParams();
+        if (qBox.value.trim()) p.set('q', qBox.value.trim());
+        if (deptSel.value) p.set('department', deptSel.value);
+        if (skillBox.value.trim()) p.set('skill', skillBox.value.trim());
+        if (langSel.value) p.set('language', langSel.value);
+        if (catSel.value) p.set('project_category', catSel.value);
+        if (techBox.value.trim()) p.set('tech_stack', techBox.value.trim());
+        if (perfSel.value) p.set('coding_perf', perfSel.value);
+        if (statusSel.value) p.set('project_status', statusSel.value);
+        if (certBox.value.trim()) p.set('certification', certBox.value.trim());
+        if (shortCb.checked) p.set('shortlisted_only', '1');
+        return `/explorer/students?${p}`;
+      },
+      rows: 'students',
+      empty: () => emptyState('🔍', 'No matching talent profiles', 'Try broadening your filters or clearing a search term.'),
+      draw: (students) => el('div.grid.grid-2', {}, students.map(s => {
           const codingLine = s.coding
             ? `Coding: ${s.coding.total_score} pts · ${s.coding.solved_count} solved${s.coding.global_rank ? ` · Rank #${s.coding.global_rank}` : ''}`
             : 'Coding stats hidden by student privacy';
@@ -222,22 +220,20 @@ export async function recruiterTalentExplorerView({ query }) {
               el('div.row', { style: { gap: '6px' } },
                 el('button.btn.btn-sm', {
                   text: s.shortlist_status ? '★ Shortlisted' : '☆ Shortlist',
-                  onclick: () => openShortlistModal(s.id, s.name, { status: s.shortlist_status, note: s.shortlist_note }, null, load)
+                  onclick: () => openShortlistModal(s.id, s.name, { status: s.shortlist_status, note: s.shortlist_note }, null, pages.refresh)
                 }),
                 s.permissions.allow_contact_enquiry
                   ? el('button.btn.btn-sm.btn-accent', {
                     text: 'Enquire',
-                    onclick: () => openEnquiryModal(s.id, s.name, null, load)
+                    onclick: () => openEnquiryModal(s.id, s.name, null, pages.refresh)
                   })
                   : null
               )
             )
           );
-        })));
-      } catch (e) {
-        listHost.replaceChildren(el('div.notice.notice-error', { text: e.message }));
-      }
-    }
+        }))
+    });
+    const { load } = pages;
 
     let timer;
     [qBox, skillBox, techBox, certBox].forEach(n => n.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 260); }));
@@ -263,28 +259,27 @@ export async function recruiterTalentExplorerView({ query }) {
     const techBox = input('tech_stack', { placeholder: 'Tech stack (React, SQL…)' });
     const listHost = el('div');
 
-    async function load() {
-      listHost.replaceChildren(loading('Loading verified project showcase…'));
-      const p = new URLSearchParams();
-      if (qBox.value.trim()) p.set('q', qBox.value.trim());
-      if (catSel.value) p.set('category', catSel.value);
-      if (deptSel.value) p.set('department', deptSel.value);
-      if (langSel.value) p.set('language', langSel.value);
-      if (techBox.value.trim()) p.set('tech_stack', techBox.value.trim());
-
-      const { projects } = await api.get(`/explorer/projects?${p}`);
-      if (!projects.length) {
-        listHost.replaceChildren(emptyState('🚀', 'No verified projects match', 'Only Placement Officer approved projects appear here.'));
-        return;
-      }
-      listHost.replaceChildren(el('div.grid.grid-2', {}, projects.map(pr => projectSummaryCard(pr, {
+    const { load } = pagedList(listHost, {
+      waiting: 'Loading verified project showcase…',
+      address: () => {
+        const p = new URLSearchParams();
+        if (qBox.value.trim()) p.set('q', qBox.value.trim());
+        if (catSel.value) p.set('category', catSel.value);
+        if (deptSel.value) p.set('department', deptSel.value);
+        if (langSel.value) p.set('language', langSel.value);
+        if (techBox.value.trim()) p.set('tech_stack', techBox.value.trim());
+        return `/explorer/projects?${p}`;
+      },
+      rows: 'projects',
+      empty: () => emptyState('🚀', 'No verified projects match', 'Only Placement Officer approved projects appear here.'),
+      draw: (projects) => el('div.grid.grid-2', {}, projects.map(pr => projectSummaryCard(pr, {
         href: `#/recruiter/projects/${pr.id}`,
         actions: [
           pr.github_url ? el('a.btn.btn-sm', { href: pr.github_url, target: '_blank', rel: 'noopener', text: 'GitHub ↗' }) : null,
           el('a.btn.btn-sm.btn-primary', { href: `#/recruiter/projects/${pr.id}`, text: 'Project details →' })
         ]
-      }))));
-    }
+      })))
+    });
 
     let timer;
     [qBox, techBox].forEach(n => n.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 260); }));
@@ -312,21 +307,20 @@ export async function recruiterTalentExplorerView({ query }) {
     ], '');
     const host = el('div');
 
-    async function load() {
-      host.replaceChildren(loading('Loading authorized coding performance…'));
-      const p = new URLSearchParams();
-      if (deptSel.value) p.set('department', deptSel.value);
-      if (langSel.value) p.set('language', langSel.value);
-      if (diffSel.value) p.set('difficulty', diffSel.value);
-      if (minScore.value) p.set('min_score', minScore.value);
-
-      const { candidates } = await api.get(`/explorer/coding-performance?${p}`);
-      if (!candidates.length) {
-        host.replaceChildren(emptyState('💻', 'No authorized coding profiles match', 'Only students who opted into sharing coding performance appear here.'));
-        return;
-      }
-
-      host.replaceChildren(el('div.table-wrap', {}, el('table', {},
+    const { load } = pagedList(host, {
+      waiting: 'Loading authorized coding performance…',
+      address: () => {
+        const p = new URLSearchParams();
+        if (deptSel.value) p.set('department', deptSel.value);
+        if (langSel.value) p.set('language', langSel.value);
+        if (diffSel.value) p.set('difficulty', diffSel.value);
+        if (minScore.value) p.set('min_score', minScore.value);
+        return `/explorer/coding-performance?${p}`;
+      },
+      rows: 'candidates',
+      sorts: { Rank: 'rank', Student: 'student', Department: 'department', Score: 'score', 'Completed challenges': 'solved' },
+      empty: () => emptyState('💻', 'No authorized coding profiles match', 'Only students who opted into sharing coding performance appear here.'),
+      draw: (candidates, _, table) => el('div.table-wrap', {}, el('table', table,
         el('thead', {}, el('tr', {},
           ['Rank', 'Student', 'Department', 'Score', 'Difficulty (E/M/H)', 'Completed challenges', 'Competitions', 'Languages', ''].map(h => el('th', { text: h }))
         )),
@@ -351,8 +345,8 @@ export async function recruiterTalentExplorerView({ query }) {
             el('a.btn.btn-sm.btn-primary', { href: `#/recruiter/talent/${c.student_id}`, text: 'View profile' })
           )
         )))
-      )));
-    }
+      ))
+    });
 
     [deptSel, langSel, diffSel, minScore].forEach(n => n.addEventListener('change', load));
     load();
@@ -551,11 +545,18 @@ export async function recruiterStudentProfileView({ params }) {
           el('div.eyebrow', { style: { marginBottom: '6px' }, text: 'Skills' }),
           s.skills.length
             ? el('div.row.wrap', { style: { gap: '5px' } }, s.skills.map(sk => el('span.badge', { text: sk })))
-            : el('p.tiny.muted', { text: 'No skills listed' })
+            : el('p.tiny.muted', { text: 'No skills listed' }),
+          s.verified_skills?.length ? [el('div.eyebrow', { style: { margin: '14px 0 6px' }, text: 'Verified by college events' }),
+            el('div.row.wrap', { style: { gap: '5px' } }, s.verified_skills.map(sk => el('span.badge.badge-green', { text: sk })))] : null
         ),
 
         el('div.card', {},
           el('h3', { style: { marginBottom: '10px' }, text: 'Certifications' }),
+          s.event_certificates?.length ? el('div.stack-sm', { style: { marginBottom: '12px' } },
+            el('div.eyebrow', { text: 'Career Development & Events Center' }),
+            s.event_certificates.map(c => el('div.row.between.wrap', { style: { gap: '8px' } },
+              el('div', {}, el('b.small', { text: c.event_title }), el('div.tiny.muted', { text: `${c.category_name} · ${c.certificate_code}` })),
+              el('a.btn.btn-sm.btn-ghost', { href: c.verify_path, target: '_blank', rel: 'noopener', text: 'Verify ↗' })))) : null,
           s.academy_certificates?.length ? el('div.stack-sm', { style: { marginBottom: '12px' } },
             el('div.eyebrow', { text: 'MESKC Skill Academy' }),
             s.academy_certificates.map(c => el('div.row.between.wrap', { style: { gap: '8px' } },
@@ -563,7 +564,7 @@ export async function recruiterStudentProfileView({ params }) {
               el('a.btn.btn-sm.btn-ghost', { href: c.verify_path, target: '_blank', rel: 'noopener', text: 'Verify ↗' })))) : null,
           s.certifications.length
             ? el('ul.rs-list', { style: { paddingLeft: '18px', margin: 0 } }, s.certifications.map(c => el('li.small', { text: c })))
-            : s.academy_certificates?.length ? null : el('p.small.muted', { text: s.permissions.show_certifications ? 'No certifications listed.' : 'Certifications hidden by student.' })
+            : s.academy_certificates?.length || s.event_certificates?.length ? null : el('p.small.muted', { text: s.permissions.show_certifications ? 'No certifications listed.' : 'Certifications hidden by student.' })
         ),
 
         el('div.card', {},

@@ -6,6 +6,7 @@ import {
 import { state } from '../store.js';
 import { avatar, person } from '../photo.js';
 import { navigate } from '../router.js';
+import { pagedList } from '../components/paged_list.js';
 
 const STATUS_BADGE_MAP = {
   Open: ['badge-ochre', 'Open'],
@@ -279,7 +280,7 @@ export async function ticketDetailView({ params }) {
   const [meta, data, manageStaffRes] = await Promise.all([
     api.get('/helpdesk/meta'),
     api.get(`/helpdesk/tickets/${params.id}`),
-    isStaff ? api.get('/helpdesk/manage/tickets?limit=1').catch(() => ({ staff: [] })) : Promise.resolve({ staff: [] })
+    isStaff ? api.get('/helpdesk/manage/tickets?limit=1&page=1&page_size=10').catch(() => ({ staff: [] })) : Promise.resolve({ staff: [] })
   ]);
 
   const t = data.ticket;
@@ -583,14 +584,7 @@ export async function manageHelpDeskView({ query = {} }) {
     return ticketDetailView({ params: { id: query.ticket } });
   }
 
-  const [meta, data] = await Promise.all([
-    api.get('/helpdesk/meta'),
-    api.get('/helpdesk/manage/tickets')
-  ]);
-
-  let tickets = data.tickets || [];
-  let stats = data.stats || {};
-  const staff = data.staff || [];
+  const meta = await api.get('/helpdesk/meta');
 
   const filters = {
     q: query.q || '',
@@ -623,10 +617,12 @@ export async function manageHelpDeskView({ query = {} }) {
     ].filter(Boolean));
   }
 
-  function renderTable(rows) {
-    tableHost.replaceChildren(
-      rows.length
-        ? el('div.table-wrap', {}, el('table', {},
+  const pages = pagedList(tableHost, {
+    address: () => `/helpdesk/manage/tickets${currentQueryString()}`, rows: 'tickets',
+    sorts: { 'Ticket ID': 'code', 'Subject and category': 'subject', Student: 'student', Priority: 'priority', Status: 'status', Assigned: 'assigned', Updated: 'updated' },
+    after: (res) => { renderStats(res.stats || {}); listStaff(res.staff || []); },
+    empty: () => emptyState('🎧', 'No matching support tickets', 'Try clearing search filters or wait for new student tickets.'),
+    draw: (rows, _, table) => el('div.table-wrap', {}, el('table', table,
           el('thead', {}, el('tr', {},
             ['Ticket ID', 'Subject and category', 'Student', 'Priority', 'Status', 'Assigned', 'Updated', ''].map(h => el('th', { text: h }))
           )),
@@ -652,9 +648,7 @@ export async function manageHelpDeskView({ query = {} }) {
             )
           )))
         ))
-        : emptyState('🎧', 'No matching support tickets', 'Try clearing search filters or wait for new student tickets.')
-    );
-  }
+  });
 
   function currentQueryString() {
     const qs = new URLSearchParams();
@@ -662,22 +656,19 @@ export async function manageHelpDeskView({ query = {} }) {
     return qs.toString() ? `?${qs.toString()}` : '';
   }
 
-  async function refreshManage() {
-    const res = await api.get(`/helpdesk/manage/tickets${currentQueryString()}`);
-    tickets = res.tickets || [];
-    stats = res.stats || {};
-    renderStats(stats);
-    renderTable(tickets);
-  }
-
   const searchBox = input('q', { value: filters.q, type: 'search', placeholder: 'Search ticket ID, subject or student…', 'aria-label': 'Search tickets' });
   const statusFilter = select('status', [['', 'All statuses'], ...meta.statuses.map(s => [s, s])], filters.status);
   const prioFilter = select('priority', [['', 'All priorities'], ...meta.priorities.map(p => [p, p])], filters.priority);
   const catFilter = select('category', [['', 'All categories'], ...meta.categories.map(c => [c, c])], filters.category);
   const assignFilter = select('assigned_to',
-    [['', 'All assignees'], ['unassigned', 'Unassigned only'], ...staff.map(s => [String(s.id), s.name])],
+    [['', 'All assignees'], ['unassigned', 'Unassigned only']],
     filters.assigned_to
   );
+  function listStaff(staff) {
+    if (assignFilter.options.length > 2) return;
+    assignFilter.append(...staff.map(s => el('option', { value: String(s.id), text: s.name })));
+    assignFilter.value = filters.assigned_to;
+  }
 
   const applyFilters = () => {
     filters.q = searchBox.value.trim();
@@ -685,14 +676,13 @@ export async function manageHelpDeskView({ query = {} }) {
     filters.priority = prioFilter.value;
     filters.category = catFilter.value;
     filters.assigned_to = assignFilter.value;
-    refreshManage().catch(e => toast(e.message, 'error'));
+    pages.load();
   };
 
   searchBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') applyFilters(); });
   [statusFilter, prioFilter, catFilter, assignFilter].forEach(c => c.addEventListener('change', applyFilters));
 
-  renderStats(stats);
-  renderTable(tickets);
+  pages.load();
 
   return el('div.page', {},
     el('div.page-head', {},

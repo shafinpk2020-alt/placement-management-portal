@@ -10,6 +10,8 @@ const { logActivity } = require('../utils/activity');
 const { notify } = require('../utils/notify');
 const { resumeUpload } = require('../middleware/upload');
 const { refreshStudentRecommendations } = require('../utils/recommender');
+const { closeExpiredDrives } = require('../utils/driveLifecycle');
+const { APPLICATION_ROWS, countApplications } = require('../utils/placementStats');
 
 const router = express.Router();
 
@@ -250,13 +252,13 @@ router.get('/me/applications', requireAuth, requireRole('student'), (req, res) =
 
 /* GET /api/students/me/stats ------------------------------------------ */
 router.get('/me/stats', requireAuth, requireRole('student'), (req, res) => {
-  const q = (sql, ...p) => db.prepare(sql).get(...p).c;
-
+  closeExpiredDrives();
+  const n = countApplications(db.prepare(`${APPLICATION_ROWS} WHERE a.student_id = ?`).all(req.user.id));
   res.json({
-    applied:     q('SELECT COUNT(*) c FROM applications WHERE student_id = ?', req.user.id),
-    shortlisted: q("SELECT COUNT(*) c FROM applications WHERE student_id = ? AND status IN ('shortlisted','in_process')", req.user.id),
-    offers:      q("SELECT COUNT(*) c FROM applications WHERE student_id = ? AND status IN ('offered','hired')", req.user.id),
-    open_drives: q("SELECT COUNT(*) c FROM drives WHERE status = 'open'")
+    applied: n.applications,
+    shortlisted: n.shortlisted,
+    offers: n.offers,
+    open_drives: db.prepare("SELECT COUNT(*) c FROM drives WHERE status = 'open'").get().c
   });
 });
 

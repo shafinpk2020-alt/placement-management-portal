@@ -1,6 +1,6 @@
 import { api, token } from '../api.js';
 import { el, field, input, select, toast, readForm, icon, themeButton } from '../ui.js';
-import { loadSession, loadMeta, state } from '../store.js';
+import { loadSession, loadMeta } from '../store.js';
 import { navigate } from '../router.js';
 import { logoMark, brandWords } from '../brand.js';
 
@@ -31,12 +31,6 @@ const mobileBrand = () => el('div.auth-brand-mobile', {},
   brandWords()
 );
 
-const DEMO = [
-  ['Placement cell', 'placement@meskc.ac.in'],
-  ['Recruiter', 'hr@prodevinfo.com'],
-  ['Student', 'student1@meskc.ac.in']
-];
-
 export async function authView({ query }) {
   await loadMeta();
   let mode = query.mode === 'register' ? 'register' : 'login';
@@ -61,11 +55,11 @@ export async function authView({ query }) {
   function tabs() {
     return el('div.tabs', {},
       el('button', {
-        class: mode === 'login' ? 'active' : '', text: 'Sign in',
+        type: 'button', class: mode === 'login' ? 'active' : '', 'aria-pressed': String(mode === 'login'), text: 'Sign in',
         onclick: () => { mode = 'login'; render(); }
       }),
       el('button', {
-        class: mode === 'register' ? 'active' : '', text: 'Create account',
+        type: 'button', class: mode === 'register' ? 'active' : '', 'aria-pressed': String(mode === 'register'), text: 'Create account',
         onclick: () => { mode = 'register'; render(); }
       })
     );
@@ -109,16 +103,6 @@ export async function authView({ query }) {
       field('Email', emailBox),
       field('Password', pwBox),
       btn,
-      !state.meta.demo_logins ? null : el('div.demo-keys', {},
-        el('div', { style: { marginBottom: '7px' }, text: 'Demo logins: password meskc@2026' }),
-        DEMO.map(([role, mail]) => el('div', { class: 'row between' },
-          el('span', {}, el('code', { text: mail })),
-          el('button', {
-            text: `use ${role.toLowerCase()}`,
-            onclick: () => { emailBox.value = mail; pwBox.value = 'meskc@2026'; pwBox.focus(); }
-          })
-        ))
-      ),
       el('div', { class: 'center small muted', style: { marginTop: '16px' } },
         'Career and assessment officer? ',
         el('a', { href: '#/officer/login', style: { fontWeight: '600' }, text: 'Officer sign-in →' })
@@ -180,8 +164,8 @@ export async function authView({ query }) {
       field('I am a', roleBox),
       companyField,
       field('Full name', input('name', { placeholder: 'As it appears on your records' })),
-      field('Email', input('email', { type: 'email', placeholder: 'you@meskc.ac.in' })),
-      field('Phone', input('phone', { type: 'tel', placeholder: '10-digit mobile number' })),
+      field('Email', input('email', { type: 'email', autocomplete: 'email', placeholder: 'you@meskc.ac.in' })),
+      field('Phone', input('phone', { type: 'tel', autocomplete: 'tel', placeholder: '10-digit mobile number' })),
       field('Password', input('password', { type: 'password', autocomplete: 'new-password' }), 'At least 8 characters, with a letter and a number.'),
       field('Confirm password', input('confirm', { type: 'password', autocomplete: 'new-password' })),
       btn
@@ -245,16 +229,6 @@ export async function officerAuthView() {
     field('Officer email', emailBox),
     field('Password', pwBox),
     btn,
-    !state.meta.demo_logins ? null : el('div.demo-keys', {},
-      el('div', { style: { marginBottom: '6px' }, text: 'Demo officer login: password meskc@2026' }),
-      el('div', { class: 'row between' },
-        el('code', { text: 'cao@meskc.ac.in' }),
-        el('button', {
-          text: 'use officer',
-          onclick: () => { emailBox.value = 'cao@meskc.ac.in'; pwBox.value = 'meskc@2026'; pwBox.focus(); }
-        })
-      )
-    ),
     el('div', { class: 'center small muted', style: { marginTop: '16px' } },
       el('a', { href: '#/login', text: '← Student, recruiter and placement cell sign-in' })
     )

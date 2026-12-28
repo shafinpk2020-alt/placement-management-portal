@@ -7,11 +7,11 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform || '');
 export const SHORTCUT = mac ? '⌘ K' : 'Ctrl K';
 
 const drives = (base) => ({
-  group: 'Drives', glyph: 'target', path: (q) => `/drives?q=${q}`, rows: (r) => r.drives,
+  group: 'Drives', glyph: 'target', path: (q) => `/drives?q=${q}&page=1&page_size=10`, rows: (r) => r.drives,
   row: (d) => ({ title: d.title, sub: d.company_name, href: `#${base}/${d.id}` })
 });
 const students = {
-  group: 'Students', glyph: 'user', path: (q) => `/explorer/students?q=${q}`, rows: (r) => r.students,
+  group: 'Students', glyph: 'user', path: (q) => `/explorer/students?q=${q}&page=1&page_size=10`, rows: (r) => r.students,
   row: (s) => ({ title: s.name, sub: [s.roll_no, s.department].filter(Boolean).join(' · '), href: `#/recruiter/talent/${s.id}` })
 };
 const courseRow = (base) => (c) => ({ title: c.title, sub: [c.code, c.level].filter(Boolean).join(' · '), href: `#${base}/${c.id}` });

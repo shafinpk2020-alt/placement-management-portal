@@ -2,6 +2,9 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { pdfText } = require('./pdfText');
+
+const MAX_XML = 12 * 1024 * 1024; // a document that unpacks to more than this is refused
 
 function decodeXmlEntities(str) {
   return String(str || '')
@@ -51,7 +54,7 @@ function extractZipEntry(buf, targetName) {
       const dataStart = localOffset + 30 + lNameLen + lExtraLen;
       const slice = buf.subarray(dataStart, dataStart + compSize);
       if (method === 0) return slice;
-      if (method === 8) return zlib.inflateRawSync(slice);
+      if (method === 8) return zlib.inflateRawSync(slice, { maxOutputLength: MAX_XML });
       return null;
     }
     ptr += 46 + nameLen + extraLen + commentLen;
@@ -65,14 +68,17 @@ function extractDocxText(filePath) {
   if (!docXml) return '';
   const xml = docXml.toString('utf8');
   const withBreaks = xml
+    .replace(/<w:p\b(?:(?!<\/w:p>)[\s\S])*?(?:<w:numPr>|<w:pStyle w:val="List\w*"[^>]*>)/g, m => `${m}• `) // list items keep a bullet mark
     .replace(/<w:tab\b[^>]*\/>/g, ' ')
     .replace(/<w:br\b[^>]*\/>/g, '\n')
     .replace(/<\/w:p>/g, '\n')
     .replace(/<\/w:tr>/g, '\n')
+    .replace(/<\/w:t>(?:<[^>]+>)*<w:t\b[^>]*>/g, '') // Word splits one word over several runs
     .replace(/<[^>]+>/g, ' ');
   return decodeXmlEntities(withBreaks)
     .replace(/[ \t]+/g, ' ')
-    .replace(/\n\s*\n+/g, '\n')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
@@ -124,6 +130,10 @@ function extractTextFromPdfStream(streamText) {
 
 function extractPdfText(filePath) {
   const buf = fs.readFileSync(filePath);
+  try {
+    const text = pdfText(buf);
+    if (text.length >= 40) return text;
+  } catch { /* fall back to the simple reader below */ }
   const latin = buf.toString('latin1');
   const collected = [];
 
@@ -149,10 +159,10 @@ function extractPdfText(filePath) {
 
     if (/FlateDecode/i.test(headerLookback)) {
       try {
-        streamStr = zlib.inflateSync(rawSlice).toString('latin1');
+        streamStr = zlib.inflateSync(rawSlice, { maxOutputLength: MAX_XML }).toString('latin1');
       } catch {
         try {
-          streamStr = zlib.inflateRawSync(rawSlice).toString('latin1');
+          streamStr = zlib.inflateRawSync(rawSlice, { maxOutputLength: MAX_XML }).toString('latin1');
         } catch {
           streamStr = '';
         }
@@ -202,6 +212,24 @@ function extractResumeText(filePath) {
   return '';
 }
 
+/** Things in the file itself that can stop an ATS from reading it. */
+function layoutWarnings(filePath) {
+  const ext = path.extname(filePath || '').toLowerCase();
+  const out = [];
+  try {
+    if (ext === '.docx') {
+      const buf = fs.readFileSync(filePath);
+      const xml = String(extractZipEntry(buf, 'word/document.xml') || '');
+      if (/<w:tbl[ >]/.test(xml)) out.push('The file uses a table. Some systems read table cells in the wrong order.');
+      if (/<w:txbxContent/.test(xml)) out.push('The file uses text boxes. Many systems skip the text inside them.');
+      const header = ['word/header1.xml', 'word/header2.xml', 'word/header3.xml'].map(n => String(extractZipEntry(buf, n) || '').replace(/<[^>]+>/g, ' ')).join(' ');
+      if (/@|\d{10}/.test(header)) out.push('Your contact details are in the page header. Many systems skip headers, so move them into the page.');
+    }
+    if (ext === '.doc') out.push('The file is in the old .doc format. Save it as PDF or .docx, which more systems can read.');
+  } catch { /* no warning rather than a wrong one */ }
+  return out;
+}
+
 function buildTextFromPortalProfile(user, student, resumeRecord, projects = []) {
   const parts = [];
   if (user?.name) parts.push(user.name);
@@ -243,5 +271,6 @@ function buildTextFromPortalProfile(user, student, resumeRecord, projects = []) 
 
 module.exports = {
   extractResumeText,
+  layoutWarnings,
   buildTextFromPortalProfile
 };

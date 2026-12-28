@@ -1,4 +1,4 @@
-import { token } from '../api.js';
+import { api } from '../api.js';
 import { el, modal, date } from '../ui.js';
 import { avatar } from '../photo.js';
 
@@ -51,8 +51,7 @@ export function authImage(url, alt = 'Project screenshot', props = {}) {
     src: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="100%" height="100%" fill="#ece9df"/><text x="50%" y="50%" font-family="sans-serif" font-size="12" fill="#7c877f" text-anchor="middle">Loading screenshot…</text></svg>')
   });
 
-  fetch(url, { headers: { Authorization: `Bearer ${token.get()}` } })
-    .then(res => (res.ok ? res.blob() : Promise.reject(new Error('Image unavailable'))))
+  api.blobAt(url)
     .then(blob => {
       const objUrl = URL.createObjectURL(blob);
       img.src = objUrl;

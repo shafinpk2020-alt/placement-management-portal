@@ -139,7 +139,8 @@
     return spellingsOf(skill).some(s => {
       const esc = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '[\\s-]+');
       // "Java" must not match "JavaScript", nor "C" match "C++" or "C#".
-      return new RegExp(`(^|[^a-z0-9])${esc}(?![a-z0-9+#])`).test(hay);
+      // The "js" in "Node.js" is part of that name, not a mention of JavaScript.
+      return new RegExp(`${s === 'js' ? '(^|[^a-z0-9.])' : '(^|[^a-z0-9])'}${esc}(?![a-z0-9+#])`).test(hay);
     });
   }
   function unique(list) {
@@ -167,7 +168,8 @@
     'measured mentored migrated modelled modeled monitored negotiated operated optimised optimized organised organized performed planned prepared presented ' +
     'processed produced programmed promoted proposed published reconciled recorded redesigned reduced refactored reported researched resolved reviewed revised ' +
     'saved scheduled secured served set simplified sold solved streamlined studied supervised supported surveyed taught tested tracked trained translated ' +
-    'updated used validated volunteered won wrote').split(' '));
+    'updated used validated volunteered won wrote cleaned compared counted checked entered filed gathered issued interpreted monitored prepared raised ' +
+    'reduced repaired responded summarised summarized transcribed verified visited visualised visualized wired').split(' '));
   // Characters the PDF's standard fonts can draw. Everything else would be lost.
   const UNSUPPORTED = /[^\s\x20-\x7E\xA0-\xFF€‚„…‘’“”•–—™₹Ā-ſ]/u;
   // The headline filled in from the profile is the degree, which is already under Education.
@@ -225,7 +227,7 @@
     return { passed, total: checks.length, essentials, label, level: essentials ? 'low' : left <= 4 ? 'ok' : 'mid' };
   }
 
-  const api = { TEMPLATES, templateOf, UNSUPPORTED, buildBlocks, toText, bullets, runChecks, readiness, splitSkills, keywordsIn, matchKeywords };
+  const api = { TEMPLATES, templateOf, UNSUPPORTED, buildBlocks, toText, bullets, runChecks, readiness, splitSkills, keywordsIn, matchKeywords, mentions, VERBS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ResumeAts = api;
 })();

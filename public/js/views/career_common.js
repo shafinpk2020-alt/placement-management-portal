@@ -22,6 +22,7 @@ export function careerSubNav(activePath) {
   const items = [
     ['Overview', '#/career'],
     ['Resume builder', '#/career/resume'],
+    ['Resume analysis', '#/career/resume-analysis'],
     ['Resources', '#/career/resources'],
     ['Learning links', '#/career/links'],
     ['Interview prep', '#/career/interviews'],
@@ -29,7 +30,7 @@ export function careerSubNav(activePath) {
   ];
   return el('div.subnav', {}, items.map(([label, href]) => {
     const p = href.slice(1);
-    const active = p === '/career' ? activePath === '/career' : activePath.startsWith(p);
+    const active = activePath === p || (p !== '/career' && activePath.startsWith(`${p}/`));
     return el(`a.subnav-pill${active ? '.active' : ''}`, { href, text: label });
   }));
 }

@@ -15,6 +15,7 @@ import { interviewCalendarButton } from '../components/calendar.js';
 import { guardDraft } from '../components/draft_guard.js';
 import { offerLetterModal } from '../components/offer_letter.js';
 import { kpi, chartCard, barChart, histogram, histogramBins } from '../charts.js';
+import { pagedList } from '../components/paged_list.js';
 import { loadInsights, insightsUnavailable, funnelCard, trendCard, progressCard } from './insights.js';
 
 /* ==========================================================================
@@ -104,9 +105,9 @@ export async function recruiterDashboard() {
   const [{ company, stats }, { drives }, talentRes, projRes, codingRes, ins] = await Promise.all([
     api.get('/company/me'),
     api.get('/drives'),
-    api.get('/explorer/students').catch(() => ({ students: [] })),
-    api.get('/explorer/projects').catch(() => ({ projects: [] })),
-    api.get('/explorer/coding-performance').catch(() => ({ candidates: [] })),
+    api.get('/explorer/students?page=1&page_size=10').catch(() => ({ students: [] })),
+    api.get('/explorer/projects?page=1&page_size=10').catch(() => ({ projects: [] })),
+    api.get('/explorer/coding-performance?page=1&page_size=10').catch(() => ({ candidates: [] })),
     loadInsights('recruiter')
   ]);
 
@@ -116,7 +117,7 @@ export async function recruiterDashboard() {
 
   const { live, waiting, closed } = groupDrives(drives);
 
-  const projects = projRes.projects || [];
+  const projectCount = projRes.paging?.total ?? (projRes.projects || []).length;
   return el('div.page', {},
     pageHead({
       face: avatar(state.user.id, state.user.name, 'div.avatar.avatar-lg'),
@@ -174,7 +175,7 @@ export async function recruiterDashboard() {
             linkRow({ href: '#/recruiter/matches', glyph: 'sparkle', title: 'Candidate matches', sub: 'Ranked against your drives' }),
             linkRow({ href: '#/recruiter/talent', glyph: 'search', title: 'Talent explorer', sub: 'Search by skill or certification' }),
             linkRow({ href: '#/recruiter/talent?tab=shortlists', glyph: 'star', title: 'Shortlists', sub: 'Students you have saved' }),
-            linkRow({ href: '#/recruiter/talent?tab=projects', glyph: 'rocket', title: 'Verified projects', value: String(projects.length) }),
+            linkRow({ href: '#/recruiter/talent?tab=projects', glyph: 'rocket', title: 'Verified projects', value: String(projectCount) }),
             linkRow({ href: '#/recruiter/talent?tab=coding', glyph: 'code', title: 'Coding performance' })
           )
         )
@@ -598,28 +599,25 @@ const IN_ROUNDS = 'shortlisted,in_process';
 /** Candidates for one drive, or for all of the recruiter's drives when no id is given. */
 export async function applicantBoard({ params, query }) {
   const everyDrive = !params.id;
-  let everyone = null;   // every drive's candidates, kept while filters change
+  let older = null;      // every candidate at once, from a server without /applications/candidates
 
-  async function fetchCandidates() {
-    if (!everyDrive) {
-      const p = new URLSearchParams();
-      if (search.value.trim()) p.set('q', search.value.trim());
-      if (statusFilter.value) p.set('status', statusFilter.value);
-      return api.get(`/drives/${params.id}/applications?${p}`);
+  const stages = () => (statusFilter.value ? statusFilter.value.split(',') : []);
+
+  /** The page of candidates asked for. */
+  async function fetchCandidates(path) {
+    if (older === null) {
+      try { return await api.get(path, { background: true }); }
+      catch (e) { if (e.status !== 404 || e.payload?.error !== 'Application not found.') throw e; }
     }
-    if (!everyone) {
-      const { drives } = await api.get('/drives');
-      const lists = await Promise.all(drives.filter(d => d.applicant_count !== 0).map(d => api.get(`/drives/${d.id}/applications`)));
-      everyone = lists.flatMap(({ drive, applications, rounds }) => applications.map(a => ({ ...a, drive, rounds })))
-        .sort((a, b) => String(b.applied_at).localeCompare(String(a.applied_at)));
-    }
+    const lists = everyDrive
+      ? await Promise.all((await api.get('/drives')).drives.filter(d => d.applicant_count !== 0).map(d => api.get(`/drives/${d.id}/applications`)))
+      : [await api.get(`/drives/${params.id}/applications`)];
+    older = lists.flatMap(({ drive, applications, rounds }) => applications.map(a => ({ ...a, drive, rounds })))
+      .sort((a, b) => String(b.applied_at).localeCompare(String(a.applied_at)));
     const q = search.value.trim().toLowerCase();
-    const stages = statusFilter.value ? statusFilter.value.split(',') : null;
-    return {
-      rounds: [],
-      applications: everyone.filter(a => (!stages || stages.includes(a.status))
-        && (!q || [a.name, a.roll_no, a.skills].some(v => String(v || '').toLowerCase().includes(q))))
-    };
+    const applications = older.filter(a => (!stages().length || stages().includes(a.status))
+      && (!q || [a.name, a.roll_no, a.skills].some(v => String(v || '').toLowerCase().includes(q))));
+    return { applications, rounds: lists[0]?.rounds || [], people: new Set(applications.map(a => a.student_id)).size };
   }
 
   const wrap = el('div');
@@ -635,29 +633,34 @@ export async function applicantBoard({ params, query }) {
 
   const bulkBar = el('div.card.card-tight.hidden', { style: { marginBottom: '14px', borderColor: 'var(--tint-line)', background: 'var(--tint)', position: 'sticky', top: '70px', zIndex: '10' } });
 
+  let shown = [];        // the applications on this page of the list
+
   function renderBulkBar(rounds) {
     bulkBar.classList.toggle('hidden', selected.size === 0);
     if (!selected.size) return;
     bulkBar.replaceChildren(el('div.row.wrap.between', {},
-      el('strong.small', { text: `${selected.size} selected` }),
+      el('strong.small', { role: 'status', text: `${selected.size} selected${unseen() ? `, ${unseen()} not on this page` : ''}` }),
       el('div.row.wrap', {},
         ['shortlisted', 'in_process', 'offered', 'hired', 'rejected'].map(s =>
           el('button.btn.btn-sm', {
             text: { shortlisted: 'Shortlist', in_process: 'Move to in process', offered: 'Release offer', hired: 'Mark hired', rejected: 'Not selected' }[s],
             class: s === 'rejected' ? 'btn btn-sm btn-danger' : s === 'hired' ? 'btn btn-sm btn-primary' : 'btn btn-sm',
-            onclick: () => bulkMove(s, rounds)
+            onclick: () => bulkMove(s)
           })),
-        el('button.btn.btn-sm.btn-ghost', { text: 'Clear', onclick: () => { selected.clear(); load(); } })
+        el('button.btn.btn-sm.btn-ghost', { text: 'Clear', onclick: () => { selected.clear(); refresh(); } })
       )
     ));
   }
 
-  async function bulkMove(status, rounds) {
+  const unseen = () => [...selected].filter(id => !shown.some(a => a.id === id)).length;
+
+  async function bulkMove(status) {
     const note = textarea('note', { placeholder: 'Optional message sent to each candidate.' });
     modal({
       title: `Move ${selected.size} ${selected.size === 1 ? 'candidate' : 'candidates'}`,
       body: el('div', {},
         el('p.small.muted', { text: 'Each candidate gets a notification with this update.' }),
+        unseen() ? el('div.notice.notice-warn', { style: { marginBottom: '12px' }, text: `${unseen()} of them ${unseen() === 1 ? 'is' : 'are'} not on the page you are looking at. Cancel and select Clear to start again.` }) : null,
         field('Note (optional)', note)
       ),
       actions: [
@@ -671,7 +674,7 @@ export async function applicantBoard({ params, query }) {
               });
               toast(r.message);
               selected.clear();
-              load();
+              refresh();
             } catch (e) { toast(e.message, 'error'); return false; }
           }
         }
@@ -721,7 +724,7 @@ export async function applicantBoard({ params, query }) {
       actions: [
         { label: 'Close' },
         { label: 'Schedule a round', onClick: () => { scheduleModal(a, rounds); return false; }, keepOpen: false },
-        ...(['offered', 'hired'].includes(a.status) ? [{ label: 'Offer letter', onClick: () => { offerLetterModal(a, load); } }] : []),
+        ...(['offered', 'hired'].includes(a.status) ? [{ label: 'Offer letter', onClick: () => { offerLetterModal(a, refresh); } }] : []),
         { label: 'Change stage', variant: 'primary', onClick: () => { stageModal(a, rounds); return false; } }
       ]
     });
@@ -757,7 +760,7 @@ export async function applicantBoard({ params, query }) {
                 note: note.value.trim() || null
               });
               toast(r.message);
-              load();
+              refresh();
             } catch (e) { toast(e.message, 'error'); return false; }
           }
         }
@@ -790,7 +793,7 @@ export async function applicantBoard({ params, query }) {
                 round_name: rd.value, scheduled_at: when.value, mode: mode.value, venue: venue.value.trim() || null
               });
               toast(r.message);
-              load();
+              refresh();
             } catch (e) { toast(e.message, 'error'); return false; }
           }
         }
@@ -798,23 +801,26 @@ export async function applicantBoard({ params, query }) {
     });
   }
 
-  /** Reads the candidates afresh; a filter change alone reuses the ones already read. */
-  async function load({ refresh = true } = {}) {
-    if (refresh) everyone = null;
-    if (!everyone) wrap.replaceChildren(loading('Loading candidates…'));
-
-    try {
-      const { applications, rounds } = await fetchCandidates();
-      renderBulkBar(rounds);
-
-      if (!applications.length) {
-        wrap.replaceChildren(emptyState('👥', 'No candidates here',
-          statusFilter.value ? 'No one is at this stage right now.' : 'Applications will appear as students apply.'));
-        return;
-      }
-
+  const pages = pagedList(wrap, {
+    waiting: 'Loading candidates…',
+    address: () => {
+      const p = new URLSearchParams();
+      if (!everyDrive) p.set('drive', params.id);
+      if (search.value.trim()) p.set('q', search.value.trim());
+      if (statusFilter.value) p.set('status', statusFilter.value);
+      return `/applications/candidates?${p}`;
+    },
+    fetch: fetchCandidates,
+    rows: 'applications',
+    sorts: { Candidate: 'candidate', Drive: 'drive', Department: 'department', CGPA: 'cgpa', Backlogs: 'backlogs', Stage: 'stage', Status: 'status', Applied: 'applied' },
+    after: (res) => { shown = res.applications; renderBulkBar(res.rounds); },
+    empty: () => emptyState('👥', 'No candidates here',
+      statusFilter.value || search.value.trim() ? 'No one matches these filters right now.' : 'Applications will appear as students apply.'),
+    draw: (applications, res, table) => {
+      const { rounds } = res;
       const selectAll = el('input', {
-        type: 'checkbox',
+        type: 'checkbox', 'aria-label': 'Select every candidate on this page',
+        checked: applications.every(a => selected.has(a.id)),
         onchange: (e) => {
           applications.forEach(a => e.target.checked ? selected.add(a.id) : selected.delete(a.id));
           wrap.querySelectorAll('tbody input[type=checkbox]').forEach(cb => { cb.checked = e.target.checked; });
@@ -822,19 +828,19 @@ export async function applicantBoard({ params, query }) {
         }
       });
 
-      const people = new Set(applications.map(a => a.student_id)).size;
+      const all = res.paging?.total ?? applications.length;
       const tally = everyDrive ? el('p.small.muted', {
-        text: `${applications.length} application${applications.length === 1 ? '' : 's'} from ${people} student${people === 1 ? '' : 's'}`
+        text: `${all} application${all === 1 ? '' : 's'} from ${res.people} student${res.people === 1 ? '' : 's'}`
       }) : null;
 
-      wrap.replaceChildren(...[tally, el('div.table-wrap', {}, el('table', {},
+      return [tally, el('div.table-wrap', {}, el('table', table,
         el('thead', {}, el('tr', {},
-          el('th', { style: { width: '44px' }, title: 'Select all' }, selectAll),
+          el('th', { style: { width: '44px' }, title: 'Select every candidate on this page' }, selectAll),
           ...['Candidate', ...(everyDrive ? ['Drive'] : []), 'Department', 'CGPA', 'Backlogs', 'Stage', 'Status', 'Applied', ''].map(h => el('th', { text: h }))
         )),
         el('tbody', {}, applications.map(a => el('tr', {},
           el('td', {}, el('input', {
-            type: 'checkbox',
+            type: 'checkbox', 'aria-label': `Select ${a.name}${a.drive ? `, ${a.drive.title}` : ''}`,
             checked: selected.has(a.id),
             onchange: (e) => { e.target.checked ? selected.add(a.id) : selected.delete(a.id); renderBulkBar(rounds); }
           })),
@@ -853,15 +859,15 @@ export async function applicantBoard({ params, query }) {
           el('td', { class: 'right nowrap' },
             el('button.btn.btn-sm', { text: 'Open', onclick: () => candidateModal(a, a.rounds || rounds) }))
         )))
-      ))].filter(Boolean));
-    } catch (e) {
-      wrap.replaceChildren(el('div.notice.notice-error', { text: e.message }));
+      ))];
     }
-  }
+  });
+  const load = () => pages.load();
+  const refresh = () => pages.refresh();
 
   let timer;
-  search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => load({ refresh: false }), 280); });
-  statusFilter.addEventListener('change', () => load({ refresh: false }));
+  search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 280); });
+  statusFilter.addEventListener('change', load);
   load();
 
   return el('div.page', {},

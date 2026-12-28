@@ -297,8 +297,8 @@ export async function codingProblemView({ params, query }) {
 
   function renderLeft() {
     leftTabs.replaceChildren(
-      el('button', { class: leftTab === 'problem' ? 'active' : '', text: 'Problem', onclick: () => { leftTab = 'problem'; renderLeft(); } }),
-      el('button', { class: leftTab === 'submissions' ? 'active' : '', text: `Submissions (${mySubs.length})`, onclick: () => { leftTab = 'submissions'; renderLeft(); } })
+      el('button', { class: leftTab === 'problem' ? 'active' : '', 'aria-pressed': String(leftTab === 'problem'), text: 'Problem', onclick: () => { leftTab = 'problem'; renderLeft(); } }),
+      el('button', { class: leftTab === 'submissions' ? 'active' : '', 'aria-pressed': String(leftTab === 'submissions'), text: `Submissions (${mySubs.length})`, onclick: () => { leftTab = 'submissions'; renderLeft(); } })
     );
     if (leftTab === 'submissions') {
       leftBody.replaceChildren(subsHost);

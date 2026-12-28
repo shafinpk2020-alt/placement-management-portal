@@ -13,7 +13,7 @@ const { hasPermission, logActivity } = require('../utils/activity');
 const { notifyMany } = require('../utils/notify');
 const { checkBody, cleanText, cleanUrl } = require('../utils/validate');
 const { buildXlsx } = require('../utils/export');
-const { getAiConfig } = require('../utils/aiInterviewer');
+const { aiStatus } = require('../utils/ai');
 const { DIM_KEYS, DIMENSIONS } = require('../utils/softSkillsEval');
 const S = require('../utils/softSkills');
 const { buildDepartmentPdf } = require('../utils/softSkillsReport');
@@ -50,7 +50,7 @@ const filterOf = (query) => ({ department: String(query.department || ''), batch
 router.get('/overview', (req, res) => {
   const can = Object.fromEntries(['manage_soft_skills', 'assign_soft_skills', 'view_soft_skills_reports'].map(k => [k, hasPermission(req.user, k)]));
   if (!Object.values(can).some(Boolean)) return res.status(403).json({ error: 'You do not have permission to perform this action.' });
-  const ai = getAiConfig();
+  const ai = aiStatus();
   const out = { can, ai: { active: ai.enabled, configured: ai.configured, model: ai.enabled ? ai.model : null }, options: optionsOf() };
   if (can.view_soft_skills_reports) {
     const rows = S.cohort(filterOf(req.query));

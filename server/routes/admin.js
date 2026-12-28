@@ -7,9 +7,12 @@ const { cleanName, passwordError, checkBody } = require('../utils/validate');
 const { notify, notifyMany } = require('../utils/notify');
 const { notifyMatchingStudentsForDrive } = require('../utils/recommender');
 const {
-  DEFAULT_OFFICER_PERMISSIONS, logActivity, grantDefaultPermissions, getOfficerPermissions
+  DEFAULT_OFFICER_PERMISSIONS, NEVER_BY_DEFAULT, logActivity, grantDefaultPermissions, getOfficerPermissions
 } = require('../utils/activity');
 const { deletePhotoFile } = require('../utils/photos');
+const { closeExpiredDrives } = require('../utils/driveLifecycle');
+const { readPage, orderBy, paging } = require('../utils/paginate');
+const { LIVE_DRIVES, DRIVE_IS_DEMO, APPLICATION_ROWS, activeStudents, countApplications, salaryStats, dataQuality, rate } = require('../utils/placementStats');
 
 const router = express.Router();
 router.use(requireAuth, requireRole('admin'));
@@ -20,21 +23,31 @@ const one = (sql, ...p) => db.prepare(sql).get(...p).c;
 /* GET /api/admin/stats — headline numbers for the cell dashboard      */
 /* ------------------------------------------------------------------ */
 router.get('/stats', (_req, res) => {
-  const students = one("SELECT COUNT(*) c FROM users WHERE role = 'student' AND status = 'active'");
-  const placed = one('SELECT COUNT(*) c FROM students WHERE placed = 1');
+  closeExpiredDrives();
+  const students = activeStudents();
+  const ids = new Set(students.map(s => s.id));
+  const placed = students.filter(s => s.placed === 1);
+  const apps = db.prepare(APPLICATION_ROWS).all().filter(a => ids.has(a.student_id));
+  const n = countApplications(apps);
+  const salary = salaryStats(placed.map(s => s.placed_package));
 
   res.json({
-    students,
-    placed,
-    placement_rate: students ? Math.round((placed / students) * 100) : 0,
+    generated_at: new Date().toISOString(),
+    students: students.length,
+    placed: placed.length,
+    placement_rate: rate(placed.length, students.length),
     recruiters: one("SELECT COUNT(*) c FROM users WHERE role = 'recruiter' AND status = 'active'"),
     pending_recruiters: one("SELECT COUNT(*) c FROM users WHERE role = 'recruiter' AND status = 'pending'"),
+    companies: one('SELECT COUNT(*) c FROM companies'),
     open_drives: one("SELECT COUNT(*) c FROM drives WHERE status = 'open'"),
     pending_drives: one("SELECT COUNT(*) c FROM drives WHERE status = 'pending'"),
-    applications: one('SELECT COUNT(*) c FROM applications'),
-    offers: one("SELECT COUNT(*) c FROM applications WHERE status IN ('offered','hired')"),
-    highest_package: db.prepare('SELECT MAX(placed_package) m FROM students').get().m || 0,
-    avg_package: db.prepare('SELECT AVG(placed_package) m FROM students WHERE placed = 1 AND placed_package > 0').get().m || 0
+    applications: n.applications,
+    offers: n.offers,
+    offers_pending: n.offers_pending,
+    hired: n.hired,
+    highest_package: salary.highest,
+    avg_package: salary.average,
+    data_quality: dataQuality({ students, apps, drives: db.prepare(`SELECT ${DRIVE_IS_DEMO} AS is_demo FROM drives d JOIN companies c ON c.id = d.company_id WHERE d.status IN ${LIVE_DRIVES}`).all() })
   });
 });
 
@@ -44,33 +57,41 @@ router.get('/stats', (_req, res) => {
 router.get('/analytics', (_req, res) => {
   res.json({
     by_department: db.prepare(`
-      SELECT COALESCE(department,'Not set') AS label,
+      SELECT COALESCE(NULLIF(TRIM(s.department), ''), 'Not set') AS label,
              COUNT(*) AS total,
-             SUM(placed) AS placed
-      FROM students GROUP BY department ORDER BY total DESC`).all(),
+             SUM(s.placed = 1) AS placed
+      FROM students s JOIN users u ON u.id = s.user_id AND u.role = 'student' AND u.status = 'active'
+      GROUP BY label ORDER BY total DESC`).all(),
 
     by_status: db.prepare(
-      'SELECT status AS label, COUNT(*) AS value FROM applications GROUP BY status'
+      "SELECT a.status AS label, COUNT(*) AS value FROM applications a JOIN users u ON u.id = a.student_id AND u.status = 'active' GROUP BY a.status"
     ).all(),
 
     top_recruiters: db.prepare(`
       SELECT c.name AS label, COUNT(a.id) AS applications,
-             SUM(CASE WHEN a.status = 'hired' THEN 1 ELSE 0 END) AS hires
+             COUNT(DISTINCT CASE WHEN a.status = 'hired' THEN a.student_id END) AS hires
       FROM companies c
       LEFT JOIN drives d ON d.company_id = c.id
-      LEFT JOIN applications a ON a.drive_id = d.id
+      LEFT JOIN applications a ON a.drive_id = d.id AND a.student_id IN (SELECT id FROM users WHERE status = 'active')
       GROUP BY c.id ORDER BY hires DESC, applications DESC LIMIT 10`).all(),
 
     monthly: db.prepare(`
-      SELECT substr(applied_at, 1, 7) AS label, COUNT(*) AS value
-      FROM applications GROUP BY label ORDER BY label ASC LIMIT 24`).all()
+      SELECT * FROM (
+        SELECT substr(a.applied_at, 1, 7) AS label, COUNT(*) AS value
+        FROM applications a JOIN users u ON u.id = a.student_id AND u.status = 'active'
+        GROUP BY label ORDER BY label DESC LIMIT 24
+      ) ORDER BY label ASC`).all()
   });
 });
 
 /* ------------------------------------------------------------------ */
 /* Users                                                               */
 /* ------------------------------------------------------------------ */
+const USER_SORTS = {
+  name: 'u.name COLLATE NOCASE', role: 'u.role', details: "COALESCE(s.roll_no, c.name) COLLATE NOCASE", status: 'u.status', joined: 'u.created_at'
+};
 router.get('/users', (req, res) => {
+  const p = readPage(req.query, USER_SORTS);
   const where = [];
   const params = [];
   if (req.query.role)   { where.push('u.role = ?');   params.push(req.query.role); }
@@ -81,17 +102,19 @@ router.get('/users', (req, res) => {
     params.push(like, like, like);
   }
 
-  const rows = db.prepare(`
-    SELECT u.id, u.name, u.email, u.role, u.status, u.phone, u.created_at,
-           s.roll_no, s.department, s.batch_year, s.cgpa, s.placed, s.placed_company,
-           c.id AS company_id, c.name AS company_name, c.logo_url AS company_logo, c.verified
-    FROM users u
+  const from = `FROM users u
     LEFT JOIN students s  ON s.user_id = u.id
     LEFT JOIN companies c ON c.owner_id = u.id
-    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-    ORDER BY u.created_at DESC LIMIT 500`).all(...params);
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}`;
+  const cut = p ? paging(p, one(`SELECT COUNT(*) c ${from}`, ...params)) : { limit: 500, offset: 0 };
+  const rows = db.prepare(`
+    SELECT u.id, u.name, u.email, u.role, u.status, u.phone, u.created_at, u.is_demo,
+           s.roll_no, s.department, s.batch_year, s.cgpa, s.placed, s.placed_company,
+           c.id AS company_id, c.name AS company_name, c.logo_url AS company_logo, c.verified
+    ${from}
+    ORDER BY ${orderBy(p, USER_SORTS, 'u.created_at DESC, u.id DESC', 'u.id')} LIMIT ? OFFSET ?`).all(...params, cut.limit, cut.offset);
 
-  res.json({ users: rows });
+  res.json({ users: rows, paging: cut.info });
 });
 
 router.patch('/users/:id/status', (req, res) => {
@@ -236,7 +259,7 @@ router.post('/officers', (req, res) => {
         VALUES (?, ?, ?, ?, datetime('now'))
       `);
       for (const key of DEFAULT_OFFICER_PERMISSIONS) {
-        stmt.run(id, key, permissions[key] === false ? 0 : 1, req.user.id);
+        stmt.run(id, key, permissions[key] === true || (permissions[key] !== false && !NEVER_BY_DEFAULT.includes(key)) ? 1 : 0, req.user.id);
       }
     } else {
       grantDefaultPermissions(id, req.user.id);
@@ -371,23 +394,25 @@ router.delete('/officers/:id', (req, res) => {
   res.json({ message: 'Officer account deleted.' });
 });
 
+const LOG_SORTS = { actor: 'u.name COLLATE NOCASE', action: 'l.action', summary: 'l.summary COLLATE NOCASE', when: 'l.created_at' };
 router.get('/officer-activities', (req, res) => {
+  const p = readPage(req.query, LOG_SORTS);
   const where = [];
   const params = [];
   if (req.query.actor_id) { where.push('l.actor_id = ?'); params.push(Number(req.query.actor_id)); }
   if (req.query.action)   { where.push('l.action = ?');   params.push(req.query.action); }
-  const limit = Math.min(200, Math.max(10, Number(req.query.limit || 80)));
+  const from = `FROM officer_activity_logs l LEFT JOIN users u ON u.id = l.actor_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''}`;
+  const cut = p ? paging(p, one(`SELECT COUNT(*) c ${from}`, ...params))
+    : { limit: Math.min(200, Math.max(10, Number(req.query.limit) || 80)), offset: 0 };
 
   const logs = db.prepare(`
     SELECT l.*, u.name AS actor_name, u.email AS actor_email
-    FROM officer_activity_logs l
-    LEFT JOIN users u ON u.id = l.actor_id
-    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-    ORDER BY l.created_at DESC, l.id DESC
-    LIMIT ?
-  `).all(...params, limit);
+    ${from}
+    ORDER BY ${orderBy(p, LOG_SORTS, 'l.created_at DESC, l.id DESC')}
+    LIMIT ? OFFSET ?
+  `).all(...params, cut.limit, cut.offset);
 
-  res.json({ activities: logs });
+  res.json({ activities: logs, paging: cut.info });
 });
 
 router.get('/career-assessment-stats', (_req, res) => {
@@ -433,13 +458,15 @@ router.get('/career-assessment-stats', (_req, res) => {
 /* ------------------------------------------------------------------ */
 router.get('/drives', (req, res) => {
   const status = req.query.status || 'pending';
+  const p = readPage(req.query);
+  const cut = p ? paging(p, status === 'all' ? one('SELECT COUNT(*) c FROM drives') : one('SELECT COUNT(*) c FROM drives WHERE status = ?', status)) : { limit: -1, offset: 0 };
   const rows = db.prepare(`
     SELECT d.*, c.name AS company_name, c.logo_url AS company_logo, c.verified,
            (SELECT COUNT(*) FROM applications a WHERE a.drive_id = d.id) AS applicant_count
     FROM drives d JOIN companies c ON c.id = d.company_id
     ${status === 'all' ? '' : 'WHERE d.status = ?'}
-    ORDER BY d.created_at DESC`).all(...(status === 'all' ? [] : [status]));
-  res.json({ drives: rows });
+    ORDER BY d.created_at DESC, d.id DESC LIMIT ? OFFSET ?`).all(...(status === 'all' ? [] : [status]), cut.limit, cut.offset);
+  res.json({ drives: rows, paging: cut.info });
 });
 
 router.patch('/drives/:id/approve', (req, res) => {
@@ -487,13 +514,14 @@ router.get('/report.csv', (_req, res) => {
            CASE WHEN s.placed = 1 THEN 'Placed' ELSE 'Not placed' END AS status,
            COALESCE(s.placed_company,'') AS company,
            COALESCE(s.placed_package,'') AS package,
-           (SELECT COUNT(*) FROM applications a WHERE a.student_id = u.id) AS applications
+           (SELECT COUNT(*) FROM applications a WHERE a.student_id = u.id) AS applications,
+           CASE WHEN u.is_demo = 1 THEN 'Demo' ELSE 'Real' END AS record
     FROM users u JOIN students s ON s.user_id = u.id
     WHERE u.role = 'student'
     ORDER BY s.department, u.name`).all();
 
   const head = ['Name', 'Roll No', 'Department', 'Programme', 'Batch', 'CGPA',
-    'Active Backlogs', 'Email', 'Phone', 'Status', 'Company', 'Package (LPA)', 'Applications'];
+    'Active Backlogs', 'Email', 'Phone', 'Status', 'Company', 'Package (LPA)', 'Applications', 'Record type'];
 
   const esc = require('../utils/csvCell').csvCell; // formula-safe (BUG-023)
   const csv = [head.join(',')]

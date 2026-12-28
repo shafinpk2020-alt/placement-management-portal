@@ -4,7 +4,9 @@ import {
   confirmAction, stat, emptyState, dateTime, relative, loading, words
 } from '../ui.js';
 import { loadMeta, state } from '../store.js';
+import { navigate } from '../router.js';
 import { person } from '../photo.js';
+import { pagedList } from '../components/paged_list.js';
 import {
   difficultyBadge, submissionStatusBadge, projectStatusBadge,
   screenshotGallery, renderTechBadges
@@ -36,7 +38,7 @@ export async function cmsCodingView({ query }) {
     subnav.replaceChildren(...tabs.map(([k, lbl]) => el('button', {
       class: `subnav-pill${tab === k ? ' active' : ''}`,
       text: lbl,
-      onclick: () => { tab = k; drawTabs(); loadTab(); }
+      onclick: () => navigate(`/cms/coding?tab=${k}`)  // the address changes, so the menu marks the same page
     })));
   }
 
@@ -633,19 +635,17 @@ export async function cmsVisibilityView() {
   const deptSel = select('department', [['', 'All departments'], ...state.meta.departments], '');
   const host = el('div');
 
-  async function load() {
-    host.replaceChildren(loading());
-    const p = new URLSearchParams();
-    if (qBox.value.trim()) p.set('q', qBox.value.trim());
-    if (deptSel.value) p.set('department', deptSel.value);
-    const { students } = await api.get(`/explorer/visibility/students?${p}`);
-
-    if (!students.length) {
-      host.replaceChildren(emptyState('👥', 'No students match', 'Try clearing filters.'));
-      return;
-    }
-
-    host.replaceChildren(el('div.table-wrap', {}, el('table', {},
+  const pages = pagedList(host, {
+    address: () => {
+      const p = new URLSearchParams();
+      if (qBox.value.trim()) p.set('q', qBox.value.trim());
+      if (deptSel.value) p.set('department', deptSel.value);
+      return `/explorer/visibility/students?${p}`;
+    },
+    rows: 'students',
+    sorts: { Student: 'student', Department: 'department', Coding: 'coding', Projects: 'projects', 'Student consent': 'consent', 'Officer approval': 'approval' },
+    empty: () => emptyState('👥', 'No students match', 'Try clearing filters.'),
+    draw: (students, _, table) => el('div.table-wrap', {}, el('table', table,
       el('thead', {}, el('tr', {}, ['Student', 'Department', 'Coding', 'Projects', 'Student consent', 'Officer approval', ''].map(h => el('th', { text: h })))),
       el('tbody', {}, students.map(s => el('tr', {},
         el('td', {}, person(s.student_id, s.name, el('div.name', { text: s.name }), el('div.tiny.muted', { text: s.roll_no || s.email }))),
@@ -670,8 +670,9 @@ export async function cmsVisibilityView() {
           onclick: () => openVisModal(s)
         }))
       )))
-    )));
-  }
+    ))
+  });
+  const { load } = pages;
 
   function openVisModal(s) {
     const toggles = {
@@ -718,7 +719,7 @@ export async function cmsVisibilityView() {
                 officer_note: noteBox.value.trim()
               });
               toast(r.message);
-              load();
+              pages.refresh();
             } catch (e) { toast(e.message, 'error'); return false; }
           }
         }

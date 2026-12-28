@@ -7,6 +7,8 @@ import { state, loadMeta } from '../store.js';
 import { person } from '../photo.js';
 import { companyLine, companyLogo } from '../company.js';
 import { navigate } from '../router.js';
+import { learningPlanCard } from '../components/match_advice.js';
+import { pagedList } from '../components/paged_list.js';
 import { eligibilityLedger } from './components.js';
 
 function scoreTierClass(score) {
@@ -213,7 +215,7 @@ export async function recommendationsView({ query }) {
     tabsNode.replaceChildren(...tabSpecs.map(([k, lbl]) => el('button', {
       class: `subnav-pill${currentTab === k ? ' active' : ''}`,
       text: lbl,
-      onclick: () => { currentTab = k; drawTabs(); renderTab(); }
+      onclick: () => navigate(k === 'matches' ? '/recommendations' : `/recommendations?tab=${k}`)  // the menu marks the same page
     })));
   }
 
@@ -287,7 +289,8 @@ export async function recommendationsView({ query }) {
   function renderSkillsTab(data) {
     const imp = data.skill_improvements || { top_missing_skills: [], profile_actions: [], recommended_roadmaps: [] };
     bodyHost.replaceChildren(
-      el('div.grid.grid-2', { style: { alignItems: 'start' } },
+      learningPlanCard(),
+      el('div.grid.grid-2.section', { style: { alignItems: 'start' } },
         el('div.card', {},
           el('div.card-head', {},
             el('div', {},
@@ -300,7 +303,7 @@ export async function recommendationsView({ query }) {
               el('div.card.card-tight', { style: { background: 'var(--surface-2)' } },
                 el('div.row.between.wrap', {},
                   el('strong', { text: sk.skill }),
-                  el('span.badge.badge-ochre', { text: `Up to +${sk.estimated_boost}% · ${sk.demand_count} drive${sk.demand_count === 1 ? '' : 's'}` })
+                  el('span.badge.badge-ochre', { text: `${sk.estimated_boost > 0 ? `Up to +${sk.estimated_boost} points · ` : ''}${sk.demand_count} drive${sk.demand_count === 1 ? '' : 's'}` })
                 ),
                 el('div.tiny.muted', {
                   style: { marginTop: '4px' },
@@ -474,16 +477,20 @@ export async function recruiterMatchedCandidatesView({ params, query }) {
   const statsHost = el('div');
   const listHost = el('div');
 
-  async function loadCandidates() {
-    listHost.replaceChildren(loading('Scoring authorized candidates…'));
+  const candidatesAddress = () => {
     const p = new URLSearchParams();
     if (eligSel.value) p.set('eligible', eligSel.value);
     if (deptSel.value) p.set('department', deptSel.value);
     if (minScoreSel.value !== '0') p.set('min_score', minScoreSel.value);
     if (searchBox.value.trim()) p.set('q', searchBox.value.trim());
+    return `/recommendations/drives/${driveSel.value}/candidates?${p}`;
+  };
 
-    try {
-      const res = await api.get(`/recommendations/drives/${driveSel.value}/candidates?${p}`);
+  const { load: loadCandidates } = pagedList(listHost, {
+    address: candidatesAddress, rows: 'candidates', waiting: 'Scoring authorized candidates…',
+    sorts: { Candidate: 'candidate', 'Match %': 'match', Eligibility: 'eligibility', Academics: 'academics' },
+    empty: () => emptyState('🔎', 'No candidate matches under these filters', 'Try lowering the minimum match percentage or clearing filters.'),
+    after: (res) => {
       const s = res.summary || {};
       const reqSkills = res.drive?.required_skills || [];
 
@@ -500,18 +507,12 @@ export async function recruiterMatchedCandidatesView({ params, query }) {
           res.drive?.preferred_skills?.length ? ` · Preferred: ${res.drive.preferred_skills.join(', ')}` : ''
         ) : null
       ].filter(Boolean));
-
-      if (!res.candidates.length) {
-        listHost.replaceChildren(emptyState('🔎', 'No candidate matches under these filters',
-          'Try lowering the minimum match percentage or clearing filters.'));
-        return;
-      }
-
-      listHost.replaceChildren(el('div.table-wrap', {}, el('table', {},
+    },
+    draw: (candidates, _, table) => el('div.table-wrap', {}, el('table', table,
         el('thead', {}, el('tr', {},
           ['Candidate', 'Match %', 'Eligibility', 'Academics', 'Matching skills', 'Missing skills', 'Status', ''].map(h => el('th', { text: h }))
         )),
-        el('tbody', {}, res.candidates.map(c => el('tr', {},
+        el('tbody', {}, candidates.map(c => el('tr', {},
           el('td', {}, person(c.student_id, c.name,
             el('div.name', { text: c.name }),
             el('div.tiny.muted', { text: `${c.roll_no || '—'} · ${c.department || '—'}${c.programme ? ' · ' + c.programme : ''}` })
@@ -564,11 +565,8 @@ export async function recruiterMatchedCandidatesView({ params, query }) {
             )
           )
         )))
-      )));
-    } catch (e) {
-      listHost.replaceChildren(el('div.notice.notice-error', { text: e.message }));
-    }
-  }
+      ))
+  });
 
   let t;
   [driveSel, eligSel, deptSel, minScoreSel].forEach(n => n.addEventListener('change', loadCandidates));
@@ -625,22 +623,20 @@ export async function adminRecommendationsView({ query }) {
     const minScoreSel = select('min_score', [['0', 'Any match %'], ['30', '30%+'], ['50', '50%+'], ['75', '75%+']], '0');
     const qBox = input('q', { type: 'search', placeholder: 'Search student, roll no, or drive…', style: { minWidth: '220px' } });
 
-    async function fetchMatches() {
-      listHost.replaceChildren(loading('Loading student-job matches…'));
+    const address = () => {
       const p = new URLSearchParams();
       if (driveSel.value) p.set('drive_id', driveSel.value);
       if (eligSel.value) p.set('eligible', eligSel.value);
       if (deptSel.value) p.set('department', deptSel.value);
       if (minScoreSel.value !== '0') p.set('min_score', minScoreSel.value);
       if (qBox.value.trim()) p.set('q', qBox.value.trim());
-
-      const { matches } = await api.get(`/recommendations/admin/matches?${p}`);
-      if (!matches.length) {
-        listHost.replaceChildren(emptyState('🔍', 'No matches found', 'Adjust filters or recalculate recommendations.'));
-        return;
-      }
-
-      listHost.replaceChildren(el('div.table-wrap', {}, el('table', {},
+      return `/recommendations/admin/matches?${p}`;
+    };
+    const { load: fetchMatches } = pagedList(listHost, {
+      address, rows: 'matches', waiting: 'Loading student-job matches…',
+      sorts: { Student: 'student', 'Drive and company': 'drive', 'Match %': 'match', Eligibility: 'eligibility', Applied: 'applied' },
+      empty: () => emptyState('🔍', 'No matches found', 'Adjust filters or recalculate recommendations.'),
+      draw: (matches, _, table) => el('div.table-wrap', {}, el('table', table,
         el('thead', {}, el('tr', {},
           ['Student', 'Drive and company', 'Match %', 'Eligibility', 'Matching skills', 'Missing skills', 'Applied', ''].map(h => el('th', { text: h }))
         )),
@@ -665,8 +661,8 @@ export async function adminRecommendationsView({ query }) {
             })
           )
         )))
-      )));
-    }
+      ))
+    });
 
     let timer;
     [driveSel, eligSel, deptSel, minScoreSel].forEach(n => n.addEventListener('change', fetchMatches));
@@ -786,14 +782,11 @@ export async function adminRecommendationsView({ query }) {
   }
 
   async function renderHistoryTab() {
-    host.replaceChildren(loading('Loading refresh history…'));
-    const { history } = await api.get('/recommendations/admin/history');
-    if (!history.length) {
-      host.replaceChildren(emptyState('📜', 'No history events yet', 'Events are recorded when recommendations are generated or refreshed.'));
-      return;
-    }
-    host.replaceChildren(el('div.card', {},
-      el('div.table-wrap', { style: { border: 0 } }, el('table', {},
+    return pagedList(host, {
+      address: () => '/recommendations/admin/history', rows: 'history', waiting: 'Loading refresh history…',
+      sorts: { Student: 'student', Drive: 'drive', Event: 'event', Score: 'score', Eligibility: 'eligibility', When: 'when' },
+      empty: () => emptyState('📜', 'No history events yet', 'Events are recorded when recommendations are generated or refreshed.'),
+      draw: (history, _, table) => el('div.card', {}, el('div.table-wrap', { style: { border: 0 } }, el('table', table,
         el('thead', {}, el('tr', {}, ['Student', 'Drive', 'Event', 'Score', 'Eligibility', 'Summary', 'When'].map(h => el('th', { text: h })))),
         el('tbody', {}, history.map(h => el('tr', {},
           el('td', {}, person(h.student_id, h.student_name, el('div.name', { text: h.student_name }), el('div.tiny.muted', { text: h.roll_no || '—' }))),
@@ -808,8 +801,8 @@ export async function adminRecommendationsView({ query }) {
           el('td.small', { text: h.summary }),
           el('td.tiny.muted.nowrap', { text: relative(h.created_at) })
         )))
-      ))
-    ));
+      )))
+    }).load();
   }
 
   async function loadTab() {

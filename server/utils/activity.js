@@ -21,6 +21,10 @@ const DEFAULT_OFFICER_PERMISSIONS = [
   'manage_soft_skills',
   'assign_soft_skills',
   'view_soft_skills_reports',
+  // Career Development & Events Center. Denied until granted.
+  'manage_events',
+  'issue_event_certificates',
+  'view_event_analytics',
   // MESKC Skill Academy. Like every key, these are denied until granted, so
   // officers created before the Academy existed get them only when an admin
   // ticks them on the officer's permission screen.
@@ -31,8 +35,14 @@ const DEFAULT_OFFICER_PERMISSIONS = [
   'evaluate_academy_assignments',
   'manage_academy_exams',
   'approve_academy_certificates',
-  'view_academy_reports'
+  'view_academy_reports',
+  // Placement reports hold student names and packages. Never granted by itself.
+  'view_placement_reports',
+  // MESKC CONNECT: moderating the student community. Never granted by itself.
+  'manage_community'
 ];
+/** Offered on the permission screen, but only an admin's own tick grants them, for new officers too. */
+const NEVER_BY_DEFAULT = ['view_placement_reports', 'manage_community'];
 
 const ACADEMY_PERMISSIONS = DEFAULT_OFFICER_PERMISSIONS.filter(k => k.includes('academy'));
 
@@ -60,7 +70,7 @@ function grantDefaultPermissions(officerId, grantedBy = null) {
     VALUES (?, ?, 1, ?)
   `);
   db.transaction(() => {
-    for (const key of DEFAULT_OFFICER_PERMISSIONS) {
+    for (const key of DEFAULT_OFFICER_PERMISSIONS.filter(k => !NEVER_BY_DEFAULT.includes(k))) {
       stmt.run(officerId, key, grantedBy);
     }
   })();
@@ -91,6 +101,7 @@ function hasPermission(user, permissionKey) {
 
 module.exports = {
   DEFAULT_OFFICER_PERMISSIONS,
+  NEVER_BY_DEFAULT,
   ACADEMY_PERMISSIONS,
   logActivity,
   grantDefaultPermissions,

@@ -105,6 +105,22 @@ const TEMPLATES = {
 };
 const templateKey = (k) => (Object.prototype.hasOwnProperty.call(TEMPLATES, k) ? k : 'academic');
 
+/**
+ * The words that name the programme. The Skill Academy's are the default;
+ * another part of the portal passes its own as cert.wording (utils/eventCertificate.js).
+ */
+const ACADEMY_WORDING = {
+  heading: 'OF COMPLETION',
+  programme: 'SKILL ACADEMY',
+  seal: 'M.E.S KALLADI COLLEGE • MESKC SKILL ACADEMY • ',
+  watermark: 'M.E.S KALLADI COLLEGE • MESKC SKILL ACADEMY • EXCELLENCE IN LEARNING • ',
+  statement: 'has successfully completed all requirements of the course',
+  detail: 'Modules, assessments, practical project and final examination, offered by the MESKC Skill Academy, Training and Placement Cell',
+  coordinatorRole: 'ACADEMY COORDINATOR',
+  issuedThrough: 'the MESKC Skill Academy',
+  subject: 'MESKC Skill Academy Certificate of Completion'
+};
+
 const WHITE = [1, 1, 1];
 const NAVY = [0.071, 0.204, 0.353];        // #12345A
 const NAVY_DEEP = [0.043, 0.122, 0.227];   // #0B1F3A
@@ -246,7 +262,7 @@ function ringText(sc, str, cx, cy, r, { font = 'F2', size = 6, color = WHITE, fu
 }
 
 /** Gold seal with ribbon tails, a serrated edge and the college name round the ring. */
-function seal(sc, cx, cy, year) {
+function seal(sc, cx, cy, year, wording) {
   for (const sx of [-1, 1]) {
     sc.poly([[cx + 10 * sx, cy - 24], [cx + 24 * sx, cy - 30], [cx + 34 * sx, cy - 58], [cx + 26 * sx, cy - 54], [cx + 22 * sx, cy - 62]], { fill: GOLD_DARK });
   }
@@ -261,7 +277,7 @@ function seal(sc, cx, cy, year) {
   sc.circle(cx, cy, 37.4, { stroke: GOLD_LIGHT, width: 0.7 });
   sc.circle(cx, cy, 25.5, { fill: GOLD });
   sc.circle(cx, cy, 24, { stroke: GOLD_LIGHT, width: 0.6 });
-  ringText(sc, 'M.E.S KALLADI COLLEGE • MESKC SKILL ACADEMY • ', cx, cy, 28.6, { size: 5.3, color: WHITE });
+  ringText(sc, wording.seal, cx, cy, 28.6, { size: 5.3, color: WHITE });
   sc.text('MESKC', cx, cy + 4, { font: 'F5', size: 10.5, color: WHITE, spacing: 0.6, align: 'center' });
   sc.line(cx - 13, cy - 0.5, cx + 13, cy - 0.5, GOLD_LIGHT, 0.5);
   sc.text('CERTIFIED', cx, cy - 7.5, { font: 'F2', size: 4.6, color: WHITE, spacing: 0.9, align: 'center' });
@@ -309,7 +325,7 @@ function frame(sc, key) {
 }
 
 /** A faint guilloche rosette and the college name round it, under the text. */
-function watermark(sc, key) {
+function watermark(sc, key, wording) {
   const cx = PAGE_W / 2, cy = 292;
   const tint = key === 'classic' ? [0.973, 0.961, 0.929] : [0.957, 0.941, 0.898];
   for (let i = 0; i < 36; i++) {
@@ -318,7 +334,7 @@ function watermark(sc, key) {
   }
   sc.circle(cx, cy, 150, { stroke: tint, width: 0.6 });
   sc.circle(cx, cy, 168, { stroke: tint, width: 0.6 });
-  ringText(sc, 'M.E.S KALLADI COLLEGE • MESKC SKILL ACADEMY • EXCELLENCE IN LEARNING • ', cx, cy, 156, { font: 'F2', size: 9, color: key === 'classic' ? [0.957, 0.961, 0.973] : [0.937, 0.945, 0.961] });
+  ringText(sc, wording.watermark, cx, cy, 156, { font: 'F2', size: 9, color: key === 'classic' ? [0.957, 0.961, 0.973] : [0.937, 0.945, 0.961] });
 }
 
 function signature(sc, x, { name, title, role, note }) {
@@ -346,19 +362,21 @@ function splitCollege(college) {
  * Lays out one certificate.
  * cert: certificate_code, student_name, student_roll_no, course_title, course_level,
  *       duration_hours, started_on, completed_on (or completed_at), issue_date,
- *       signatory_name/title, coordinator_name/title, template_key, is_demo, status.
+ *       signatory_name/title, coordinator_name/title, template_key, is_demo, status,
+ *       and optionally wording (see ACADEMY_WORDING; `facts` replaces the line under the title).
  * college: config COLLEGE. verifyUrl: public verification address (in the QR code).
  * showStatus: marks a revoked certificate across the page (previews only).
  */
 function layout(cert, college, verifyUrl, { showStatus = false } = {}) {
   const sc = new Scene();
   const key = templateKey(cert.template_key);
+  const words = { ...ACADEMY_WORDING, ...cert.wording };
   const cx = PAGE_W / 2;
   const top = PAGE_H;
 
   sc.rect(0, 0, PAGE_W, PAGE_H, { fill: WHITE });
   frame(sc, key);
-  watermark(sc, key);
+  watermark(sc, key, words);
   if (cert.is_demo) {
     const a = Math.atan2(PAGE_H, PAGE_W);
     const word = 'DEMONSTRATION';
@@ -387,13 +405,13 @@ function layout(cert, college, verifyUrl, { showStatus = false } = {}) {
   }
   sc.poly([[bx, by + 15.5], [bx + 2.2, by + 11.8], [bx, by + 8.1], [bx - 2.2, by + 11.8]], { fill: GOLD });
   sc.text('MESKC', bx - 38, top - 86, { font: 'F5', size: 18, color: NAVY, spacing: 2.6, align: 'right' });
-  sc.text('SKILL ACADEMY', bx - 38, top - 99, { font: 'F2', size: 7, color: GOLD_DARK, spacing: 2.4, align: 'right' });
+  sc.text(words.programme, bx - 38, top - 99, { font: 'F2', size: 7, color: GOLD_DARK, spacing: 2.4, align: 'right', maxWidth: 190 });
   sc.line(bx - 150, top - 105, bx - 38, top - 105, GOLD, 0.7);
   sc.text('TRAINING AND PLACEMENT CELL', bx - 38, top - 114, { font: 'F1', size: 5.6, color: MUTED, spacing: 1.1, align: 'right' });
 
   // Title
   sc.text('CERTIFICATE', cx, top - 168, { font: 'F5', size: 42, color: NAVY, spacing: 7, align: 'center' });
-  sc.text('OF COMPLETION', cx, top - 190, { font: 'F2', size: 11, color: GOLD_DARK, spacing: 6, align: 'center' });
+  sc.text(words.heading, cx, top - 190, { font: 'F2', size: 11, color: GOLD_DARK, spacing: 6, align: 'center' });
   divider(sc, cx, top - 205, 140);
 
   // Recipient and course
@@ -402,17 +420,17 @@ function layout(cert, college, verifyUrl, { showStatus = false } = {}) {
   const under = Math.max(230, nameW / 2 + 24);
   sc.line(cx - under, top - 282, cx + under, top - 282, GOLD, 0.8);
   if (cert.student_roll_no) sc.text(`STUDENT ID  ${cert.student_roll_no}`, cx, top - 297, { font: 'F2', size: 7.4, color: MUTED, spacing: 1.4, align: 'center' });
-  sc.text(cert.is_demo ? 'has completed the course (demonstration record)' : 'has successfully completed all requirements of the course', cx, top - 320,
+  sc.text(cert.is_demo ? 'has completed the course (demonstration record)' : words.statement, cx, top - 320,
     { font: 'F7', size: 12.5, color: MUTED, align: 'center' });
   sc.text(cert.course_title, cx, top - 349, { font: 'F5', size: 22, color: NAVY, align: 'center', maxWidth: 620, minSize: 12 });
   const completed = cert.completed_on || cert.completed_at || null;
   const period = cert.started_on && completed ? `${formatDate(cert.started_on, true)} to ${formatDate(completed, true)}` : null;
-  sc.text([
+  sc.text(words.facts || [
     cert.course_level ? `Level: ${cert.course_level}` : null,
     cert.duration_hours ? `${cert.duration_hours} learning hours` : null,
     period ? `Course period: ${period}` : null
   ].filter(Boolean).join('   •   '), cx, top - 370, { font: 'F1', size: 9, color: INK, align: 'center', maxWidth: 640 });
-  sc.text('Modules, assessments, practical project and final examination, offered by the MESKC Skill Academy, Training and Placement Cell',
+  sc.text(words.detail,
     cx, top - 385, { font: 'F1', size: 7.8, color: MUTED, align: 'center', maxWidth: 640 });
 
   if (cert.is_demo) {
@@ -438,11 +456,11 @@ function layout(cert, college, verifyUrl, { showStatus = false } = {}) {
   const signer = { name: cert.signatory_name, title: cert.signatory_title, role: 'AUTHORISED SIGNATORY', note: approved };
   const year = String(cert.issue_date || '').slice(0, 4);
   if (cert.coordinator_name) {
-    signature(sc, 292, { name: cert.coordinator_name, title: cert.coordinator_title || 'Coordinator, MESKC Skill Academy', role: 'ACADEMY COORDINATOR', note: approved });
-    seal(sc, cx, 128, year);
+    signature(sc, 292, { name: cert.coordinator_name, title: cert.coordinator_title || 'Coordinator, MESKC Skill Academy', role: words.coordinatorRole, note: approved });
+    seal(sc, cx, 128, year, words);
     signature(sc, 551, signer);
   } else {
-    seal(sc, 330, 128, year);
+    seal(sc, 330, 128, year, words);
     signature(sc, 520, signer);
   }
 
@@ -454,7 +472,7 @@ function layout(cert, college, verifyUrl, { showStatus = false } = {}) {
 
   sc.text(cert.is_demo
     ? 'Demonstration certificate generated from test data in the MESKC Placement Portal for a college project presentation. It is not an earned credential and carries no academic or professional standing.'
-    : `Issued by ${college.name || 'M.E.S Kalladi College (Autonomous)'} through the MESKC Skill Academy. Confirm it online with the certificate ID or the QR code. It does not by itself confer an academic degree.`,
+    : `Issued by ${college.name || 'M.E.S Kalladi College (Autonomous)'} through ${words.issuedThrough}. Confirm it online with the certificate ID or the QR code. It does not by itself confer an academic degree.`,
   cx, 45, { font: cert.is_demo ? 'F2' : 'F1', size: 6.2, color: cert.is_demo ? RED : [0.45, 0.5, 0.58], align: 'center', maxWidth: 700, minSize: 5 });
 
   if (showStatus && (cert.status === 'revoked' || cert.status === 'sample')) {
@@ -492,7 +510,7 @@ function buildCertificatePdf(cert, college, verifyUrl, opts = {}) {
   return assemble(toPdfOps(layout(cert, college, verifyUrl, opts).items), {
     Title: titleOf(cert),
     Author: college.name,
-    Subject: cert.is_demo ? 'DEMONSTRATION - MESKC Skill Academy Certificate of Completion (test data, not an earned credential)' : 'MESKC Skill Academy Certificate of Completion',
+    Subject: cert.is_demo ? 'DEMONSTRATION - MESKC Skill Academy Certificate of Completion (test data, not an earned credential)' : { ...ACADEMY_WORDING, ...cert.wording }.subject,
     Keywords: `${cert.certificate_code} ${DESIGN_VERSION}`
   });
 }

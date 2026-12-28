@@ -974,19 +974,6 @@ function getPersonalizedSkillImprovements(profile, recommendations) {
     }
   }
 
-  // Query published learning resources, learning links, and roadmaps once
-  const resources = db.prepare(`
-    SELECT id, title, content_type, category, skill_level, resource_format
-    FROM career_resources
-    WHERE status = 'published' AND is_visible = 1
-    LIMIT 60
-  `).all();
-  const links = db.prepare(`
-    SELECT id, title, category, url, resource_type
-    FROM learning_links
-    WHERE status = 'published' AND is_visible = 1
-    LIMIT 60
-  `).all();
   const roadmaps = db.prepare(`
     SELECT id, title, role_track, difficulty, estimated_weeks, departments, steps_json
     FROM career_roadmaps
@@ -1000,34 +987,22 @@ function getPersonalizedSkillImprovements(profile, recommendations) {
     .sort((a, b) => b[1] - a[1])
     .map(([r]) => r);
 
+  const { learningFor, library } = require('./skillLearning');
+  const lib = library();
   const findLearningMatches = (skillLabel) => {
-    const words = [...tokeniseWords(skillLabel)];
-    const matches = [];
-    for (const l of links) {
-      const hay = `${l.title} ${l.category}`.toLowerCase();
-      if (hay.includes(skillLabel.toLowerCase()) || words.some(w => hay.includes(w))) {
-        matches.push({ kind: 'link', title: l.title, subtitle: l.category, href: '#/career/links' });
-        break;
-      }
-    }
-    for (const res of resources) {
-      const hay = `${res.title} ${res.category} ${res.content_type}`.toLowerCase();
-      if (hay.includes(skillLabel.toLowerCase()) || words.some(w => hay.includes(w))) {
-        matches.push({ kind: 'resource', title: res.title, subtitle: res.category, href: '#/career/resources' });
-        break;
-      }
-    }
-    for (const rm of roadmaps) {
-      const hay = `${rm.title} ${rm.role_track}`.toLowerCase();
-      if (hay.includes(skillLabel.toLowerCase()) || words.some(w => hay.includes(w))) {
-        matches.push({ kind: 'roadmap', title: rm.title, subtitle: `${rm.estimated_weeks} wks`, href: '#/career/roadmaps' });
-        break;
-      }
-    }
-    if (!matches.length) {
-      matches.push({ kind: 'coding', title: 'Practice Coding & Assessments', subtitle: 'Build hands-on proficiency', href: '#/coding' });
-    }
+    const matches = learningFor(skillLabel, lib).slice(0, 3);
+    const rm = roadmaps.find(r => hasWords(`${r.title} ${r.role_track} ${r.steps_json}`, skillLabel));
+    if (rm) matches.push({ kind: 'roadmap', title: rm.title, subtitle: `${rm.estimated_weeks} wks`, href: '#/career/roadmaps' });
     return matches;
+  };
+
+  // The real gain: score the same drives again as if the student had the skill.
+  const settings = getSettings();
+  const now = new Map(focusRecs.map(r => [r.drive_id, scoreStudentForDrive(profile, r, settings).match_score]));
+  const gainFrom = (gap) => {
+    const withSkill = { ...profile, all_skills: [...profile.all_skills, gap.skill], skill_canon_map: new Map([...profile.skill_canon_map, [gap.canonical, gap.skill]]) };
+    return Math.max(0, ...focusRecs.filter(r => (r.missing_skills || []).some(s => canonicalSkill(s) === gap.canonical))
+      .map(r => Math.round(scoreStudentForDrive(withSkill, r, settings).match_score - now.get(r.drive_id))));
   };
 
   const topMissingSkills = [...skillGaps.values()]
@@ -1035,7 +1010,8 @@ function getPersonalizedSkillImprovements(profile, recommendations) {
     .slice(0, 8)
     .map(g => ({
       ...g,
-      estimated_boost: Math.min(25, Math.round(6 + g.demand_count * 3.5)),
+      drive_count: g.demand_count,
+      estimated_boost: gainFrom(g),
       learning_suggestions: findLearningMatches(g.skill)
     }));
 

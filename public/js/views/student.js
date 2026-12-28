@@ -12,6 +12,7 @@ import { editablePhoto, photoButton } from '../components/photo_dialog.js';
 import { interviewCalendarButton, deadlineCalendarButton } from '../components/calendar.js';
 import { downloadLetter } from '../components/offer_letter.js';
 import { navigate } from '../router.js';
+import { pagedList } from '../components/paged_list.js';
 import { driveCard, eligibilityLedger, pipelineRail, miniRail, criteriaList } from './components.js';
 import { recommendationCard } from './recommendations.js';
 import { ticketStatusBadge, ticketPriorityBadge } from './helpdesk.js';
@@ -21,14 +22,24 @@ import { loadInsights, statusCard, timeline, statusLabel } from './insights.js';
 import { academyStudentCard } from './academy_common.js';
 import { roadmapProgressCard } from './career_progress.js';
 import { slotCard } from '../components/slot_picker.js';
+import { matchAdviceCard } from '../components/match_advice.js';
+import { aiChoiceCard } from '../components/ai_consent.js';
 import { nextStepsCard } from '../components/next_steps.js';
 import { celebrateOffer, whatHappensNext } from '../components/offer_celebration.js';
 
 /* ==========================================================================
    Dashboard
    ========================================================================== */
+/** Events the student has a place in, nearest first. Nothing booked, no card. */
+function myEventsCard(res) {
+  const next = (res?.upcoming || []).slice(0, 3);
+  return next.length ? el('section.card.span-12', {},
+    sectionHead('Your next events', { level: 'h3', action: el('a', { href: '#/events/registrations', text: 'My registrations' }) }),
+    el('div.link-list', {}, next.map(e => linkRow({ href: `#/events/${e.id}`, glyph: e.category.icon, title: e.title, sub: `${dateTime(e.starts_at)} · ${e.mode === 'online' ? 'Online' : e.venue}`, value: e.my_status === 'waitlisted' ? 'Waiting list' : 'Registered' })))) : null;
+}
+
 export async function studentDashboard() {
-  const [stats, me, drivesRes, appsRes, annRes, careerDash, assessRes, histRes, codingRes, projRes, recRes, miDash, helpdeskRes, ins, academy] = await Promise.all([
+  const [stats, me, drivesRes, appsRes, annRes, careerDash, assessRes, histRes, codingRes, projRes, recRes, miDash, helpdeskRes, ins, academy, eventsRes] = await Promise.all([
     api.get('/students/me/stats'),
     api.get('/students/me'),
     api.get('/drives?eligible=true&sort=deadline'),
@@ -43,7 +54,8 @@ export async function studentDashboard() {
     api.get('/mock-interviews/dashboard').catch(() => null),
     api.get('/helpdesk/my-tickets').catch(() => ({ tickets: [], summary: {} })),
     loadInsights('student'),
-    api.get('/academy/overview').catch(() => null)
+    api.get('/academy/overview').catch(() => null),
+    api.get('/events/me/registrations').catch(() => null)
   ]);
 
   const openNow = drivesRes.drives.filter(d => d.status === 'open' && !d.my_status).slice(0, 4);
@@ -91,7 +103,8 @@ export async function studentDashboard() {
       ins ? statusCard(ins, 4, { title: 'My applications', hint: 'Where each one stands today' }) : null,
       upcomingCard(ins, assessRes, codingRes),
       roadmapProgressCard(careerDash?.roadmaps),
-      academyStudentCard(academy)
+      academyStudentCard(academy),
+      myEventsCard(eventsRes)
     ),
 
     el('div.grid.grid-side', { style: { marginTop: '28px' } },
@@ -106,7 +119,7 @@ export async function studentDashboard() {
                 el('div.row.between.wrap', {},
                   el('div.row.wrap', { style: { gap: '8px' } },
                     el('span.small', { style: { fontWeight: '600' }, text: 'Skills that would raise your match' }),
-                    topSkillGaps.map(g => el('span.badge.badge-ink', { text: `${g.skill} +${g.estimated_boost}%` }))
+                    topSkillGaps.map(g => el('span.badge.badge-ink', { text: g.estimated_boost > 0 ? `${g.skill} · up to +${g.estimated_boost}` : g.skill }))
                   ),
                   el('a.small', { href: '#/recommendations?tab=skills', style: { fontWeight: '600' }, text: 'Skill improvement plan →' })
                 )
@@ -289,7 +302,7 @@ function profileOverview(me) {
       el('span.small.muted.grow', { text: 'Profile strength' }),
       el('b.small.mono', { text: `${me.completeness}%` })
     ),
-    meter(me.completeness),
+    meter(me.completeness, 'Profile strength'),
     el('p.small.muted', { style: { margin: '9px 0 14px' },
       text: me.completeness >= 90
         ? 'Complete. Recruiters can see everything they need.'
@@ -573,33 +586,32 @@ export async function drivesList({ query }) {
     el('input', { type: 'checkbox', name: 'show_all', checked: query.show === 'all' }),
     el('span', { text: 'Include drives outside my department' }));
 
-  async function run() {
-    results.replaceChildren(loading('Fetching drives…'));
-    const params = new URLSearchParams();
-    if (q.value.trim()) params.set('q', q.value.trim());
-    if (dept.value) params.set('department', dept.value);
-    if (type.value) params.set('role_type', type.value);
-    if (sort.value) params.set('sort', sort.value);
-    if (showAll.querySelector('input').checked) params.set('show', 'all');
-
-    try {
-      const { drives } = await api.get(`/drives?${params}`);
+  const { load: run } = pagedList(results, {
+    waiting: 'Fetching drives…',
+    address: () => {
+      const params = new URLSearchParams();
+      if (q.value.trim()) params.set('q', q.value.trim());
+      if (dept.value) params.set('department', dept.value);
+      if (type.value) params.set('role_type', type.value);
+      if (sort.value) params.set('sort', sort.value);
+      if (showAll.querySelector('input').checked) params.set('show', 'all');
+      return `/drives?${params}`;
+    },
+    rows: 'drives',
+    empty: () => emptyState('🔍', 'No drives match those filters', 'Try widening the search or clearing a filter.'),
+    draw: (drives, res) => {
       const open = drives.filter(d => d.status === 'open');
       const past = drives.filter(d => d.status !== 'open');
-
-      results.replaceChildren(...[
-        open.length
-          ? el('div.grid.grid-2', {}, open.map(d => driveCard(d)))
-          : emptyState('🔍', 'No drives match those filters', 'Try widening the search or clearing a filter.'),
-        past.length ? el('div', { style: { marginTop: '28px' } },
+      return [
+        open.length ? el('div.grid.grid-2', {}, open.map(d => driveCard(d)))
+          : (res.paging?.page || 1) === 1 ? emptyState('🔍', 'No open drives match those filters', 'Try widening the search or clearing a filter.') : null,
+        past.length ? el('div', { style: { marginTop: open.length ? '28px' : '0' } },
           el('h2', { style: { marginBottom: '12px' }, text: 'Closed drives' }),
           el('div.grid.grid-2', {}, past.map(d => driveCard(d)))
         ) : null
-      ].filter(Boolean));
-    } catch (e) {
-      results.replaceChildren(el('div.notice.notice-error', { text: e.message }));
+      ];
     }
-  }
+  });
 
   let timer;
   [dept, type, sort].forEach(n => n.addEventListener('change', run));
@@ -757,6 +769,8 @@ export async function driveDetail({ params }) {
           el('h2', { style: { marginBottom: '9px' }, text: 'What you will do' }),
           el('p', { class: 'muted', style: { whiteSpace: 'pre-wrap' }, text: d.responsibilities })
         ) : null,
+
+        d.status === 'open' ? matchAdviceCard(d.id) : null,
 
         rounds.length ? el('div.card', {},
           el('h2', { style: { marginBottom: '14px' }, text: 'Selection process' }),
@@ -1027,10 +1041,12 @@ export async function applicationDetail({ params }) {
    ========================================================================== */
 export async function studentProfile() {
   await loadMeta();
-  const [data, visRes, certRes] = await Promise.all([
+  const [data, visRes, certRes, eventAct, eventCerts] = await Promise.all([
     api.get('/students/me'),
     api.get('/explorer/visibility/me').catch(() => ({ visibility: {} })),
-    api.get('/academy/certificates').catch(() => null)
+    api.get('/academy/certificates').catch(() => null),
+    api.get('/events/me/activities').catch(() => null),
+    api.get('/events/me/certificates').catch(() => null)
   ]);
   const s = data.student || {};
   const vis = visRes.visibility || {};
@@ -1060,10 +1076,20 @@ export async function studentProfile() {
           el('a', { href: '#/academy/courses', text: 'Explore courses' }))
   ) : null;
 
+  /* --- What events have confirmed: kept apart from the skills typed in below --- */
+  const eventIssued = (eventCerts?.certificates || []).filter(c => c.status === 'issued');
+  const eventCard = eventAct ? el('div.card', {},
+    el('div.card-head', {}, el('h3', { text: 'Events and verified skills' }), el('a.small', { href: '#/events/activities', text: 'View all' })),
+    eventAct.verified_skills.length
+      ? el('div.tag-list', {}, eventAct.verified_skills.map(k => el('span.badge.badge-green', { title: `Verified by ${k.events.map(x => x.title).join(', ')}`, text: k.skill })))
+      : el('p.small.muted', { style: { margin: 0 } }, 'Complete an event to have its skills verified here. ', el('a', { href: '#/events', text: 'Find events' })),
+    eventIssued.map(c => el('div.profile-cert', { style: { marginTop: '10px' } }, el('div', {}, el('b.small', { text: c.event_title }), el('div.tiny.muted', { text: `issued ${certDate(c.issue_date)}` }), el('div.tiny.mono.muted', { text: c.certificate_code })),
+      el('a.btn.btn-sm.btn-ghost', { href: `/verify/${c.certificate_code}`, target: '_blank', rel: 'noopener', text: 'Verify' })))) : null;
+
   const meterBox = el('div.card', {},
     el('div.card-head', {}, el('h3', { text: 'Profile strength' }),
       el('span.mono', { style: { fontWeight: '600' }, text: `${data.completeness}%` })),
-    meter(data.completeness),
+    meter(data.completeness, 'Profile strength'),
     el('p.small.muted', { style: { marginTop: '10px', marginBottom: 0 },
       text: 'Drives read these fields directly. An out-of-date CGPA or a missing resume will block your application.' })
   );
@@ -1083,7 +1109,7 @@ export async function studentProfile() {
       resumeName.textContent = r.resume_name;
       resumeName.className = 'small';
       toast('Resume uploaded.');
-      await loadSession();
+      await loadSession().catch(() => {});
     } catch (e) { toast(e.message, 'error'); }
   });
 
@@ -1189,7 +1215,7 @@ export async function studentProfile() {
         .forEach(k => { if (body[k] !== undefined && body[k] !== '') body[k] = Number(body[k]); });
       const res = await api.put('/students/me', body);
       toast(res.message);
-      await loadSession();
+      await loadSession().catch(() => {});
       navigate('/profile');
     } catch (e) {
       toast(e.message, 'error');
@@ -1203,8 +1229,8 @@ export async function studentProfile() {
     el('div.card', {},
       el('div.fieldset-title', { text: 'Identity' }),
       el('div.form-grid', {},
-        field('Full name', input('name', { value: state.user.name })),
-        field('Phone', input('phone', { type: 'tel', value: state.user.phone || '' })),
+        field('Full name', input('name', { autocomplete: 'name', value: state.user.name })),
+        field('Phone', input('phone', { type: 'tel', autocomplete: 'tel', value: state.user.phone || '' })),
         field('Roll number', input('roll_no', { value: s.roll_no || '', placeholder: 'MESKC2023101' })),
         field('Date of birth', input('dob', { type: 'date', value: s.dob || '' })),
         field('Gender', select('gender', ['', 'Female', 'Male', 'Other'], s.gender || '')),
@@ -1264,7 +1290,7 @@ export async function studentProfile() {
       text: `The placement cell verified your academic details${s.academic_verified_at ? ` on ${date(s.academic_verified_at)}` : ''}. They are locked; contact the placement cell to correct them.` }) : null,
     s.placed ? el('div.notice.notice-info', { style: { marginBottom: '18px' },
       text: `You are marked as placed at ${s.placed_company}. Under the one-offer policy you cannot apply to further drives.` }) : null,
-    el('div.grid.grid-side', {}, form, el('div.stack', {}, meterBox, certCard, resumeCard, privacyCard, pwCard))
+    el('div.grid.grid-side', {}, form, el('div.stack', {}, meterBox, eventCard, certCard, resumeCard, privacyCard, await aiChoiceCard(), pwCard))
   );
 }
 
